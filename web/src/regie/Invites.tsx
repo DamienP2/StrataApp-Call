@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { Ban, Copy, Plus, QrCode, Send, Trash2 } from 'lucide-react';
 import { Modal, confirmDialog, toast } from '@strata/ui';
 import { api, when } from './api';
-import { Checks } from './Channels';
+import { AccessWarning, Checks } from './Channels';
 import { InviteModal, LinkBox, copy } from './InviteModal';
 import type { Invite, InviteState, Me, State } from './types';
 
@@ -118,6 +118,7 @@ export function Invites({ s, me, onInvite }: { s: State; me: Me; onInvite: () =>
           </div>
         )}
         <span className="cl-sp" />
+        <AccessWarning s={s} />
         {me.rights.invite && (
           <button type="button" className="st-btn primary" onClick={onInvite}>
             <Plus size={15} />

@@ -11,7 +11,7 @@
 use axum::{
     body::Body,
     extract::{ConnectInfo, Request, State},
-    http::{header, HeaderValue, StatusCode, Uri},
+    http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -107,6 +107,7 @@ pub fn secret(dir: &std::path::Path) -> Vec<u8> {
 struct Key {
     bind: IpAddr,
     https: u16,
+    fallback: u16,
     turn: Option<u16>,
     tls: String,
     host: String,
@@ -127,6 +128,7 @@ fn key(s: &Settings) -> Key {
     Key {
         bind: bind_ip(s),
         https: s.https_port,
+        fallback: s.https_fallback,
         turn: s.relay.then_some(s.turn_port),
         tls: s.tls_mode.clone(),
         host: host(s),
@@ -146,6 +148,7 @@ pub async fn supervise(app: Arc<App>) {
         let k = key(&s);
         if current.as_ref().map(|c| &c.0) != Some(&k) {
             if let Some((_, tasks)) = current.take() {
+                *app.public_https.lock().unwrap() = None;
                 for t in tasks {
                     t.abort();
                 }
@@ -210,18 +213,34 @@ async fn start(app: &Arc<App>, s: &Settings, k: &Key) -> Vec<tokio::task::JoinHa
             return tasks;
         }
     };
-    let listener = match tokio::net::TcpListener::bind((k.bind, k.https)).await {
-        Ok(l) => l,
+    // Le port HTTPS, sinon le port de repli : sans écouteur, Call continue (liens par le Core).
+    let (listener, port) = match tokio::net::TcpListener::bind((k.bind, k.https)).await {
+        Ok(l) => {
+            status(app, "https", None);
+            (l, k.https)
+        }
         Err(e) => {
             status(app, "https", Some(format!("{}:{}: {e}", k.bind, k.https)));
-            return tasks;
+            let fb = (k.fallback != 0 && k.fallback != k.https).then_some(k.fallback);
+            let Some(fb) = fb else {
+                return tasks;
+            };
+            match tokio::net::TcpListener::bind((k.bind, fb)).await {
+                Ok(l) => {
+                    status(app, "fallback", None);
+                    (l, fb)
+                }
+                Err(e) => {
+                    status(app, "fallback", Some(format!("{}:{fb}: {e}", k.bind)));
+                    return tasks;
+                }
+            }
         }
     };
-    status(app, "https", None);
+    *app.public_https.lock().unwrap() = Some((port, tls.trusted));
     tracing::info!(
-        "public side on https://{}:{} ({}), relay {:?}",
+        "public side on https://{}:{port} ({}), relay {:?}",
         k.bind,
-        k.https,
         k.tls,
         k.turn
     );
@@ -251,6 +270,8 @@ struct Tls {
     config: Arc<rustls::ServerConfig>,
     /// Let's Encrypt : la configuration du défi TLS-ALPN-01.
     challenge: Option<Arc<rustls::ServerConfig>>,
+    /// Reconnu par les navigateurs (fichiers ou Let's Encrypt), pas auto-signé.
+    trusted: bool,
 }
 
 #[allow(deprecated)]
@@ -318,6 +339,7 @@ async fn tls(
             Ok(Tls {
                 config: from_pem(&c, &key)?,
                 challenge: None,
+                trusted: true,
             })
         }
         ("acme", Some(domain)) => {
@@ -346,6 +368,7 @@ async fn tls(
             Ok(Tls {
                 config,
                 challenge: Some(challenge),
+                trusted: true,
             })
         }
         (mode, _) => {
@@ -358,6 +381,7 @@ async fn tls(
             Ok(Tls {
                 config: self_signed(&app.data_dir, &k.host)?,
                 challenge: None,
+                trusted: false,
             })
         }
     }
@@ -455,33 +479,214 @@ async fn connection(
         .await;
 }
 
-/// Les routes publiques : la page de l'invité et sa signalisation. Rien d'autre.
-pub fn router(app: Arc<App>) -> Router {
+/// Les routes de l'invité, sous `/j/` seulement : la page, ses fichiers et sa signalisation.
+/// Servies sur l'écouteur public et sur l'écouteur interne (relais du Core, `[relay] public`).
+pub fn guest_routes(app: Arc<App>) -> Router<Arc<App>> {
+    routes().route_layer(middleware::from_fn_with_state(app, protect))
+}
+
+fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/j/api/ws", get(crate::signal::guest_ws))
         .route("/j/{*rest}", get(guest_page))
+}
+
+/// Les routes publiques : celles de l'invité. Rien d'autre.
+pub fn router(app: Arc<App>) -> Router {
+    routes()
         .fallback(|| async { (StatusCode::NOT_FOUND, "not found") })
         .layer(middleware::from_fn_with_state(app.clone(), protect))
         .with_state(app)
 }
 
+/// L'adresse du client : celle de la connexion, ou, quand la requête vient du Core sur cette
+/// machine, la dernière adresse non locale de `X-Forwarded-For` (la chaîne qu'il a écrite).
+pub fn client_ip(headers: &HeaderMap, peer: IpAddr) -> IpAddr {
+    if !plain(peer).is_loopback() {
+        return plain(peer);
+    }
+    let chain: Vec<IpAddr> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .filter_map(|x| x.trim().parse::<IpAddr>().ok())
+        .map(plain)
+        .collect();
+    chain
+        .iter()
+        .rev()
+        .find(|ip| !ip.is_loopback())
+        .or(chain.last())
+        .copied()
+        .unwrap_or(plain(peer))
+}
+
+fn plain(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
+        v4 => v4,
+    }
+}
+
+fn clean_host(h: &str) -> Option<&str> {
+    (!h.is_empty()
+        && h.len() <= 253
+        && h.chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c)))
+    .then_some(h)
+}
+
+/// Le nom et le schéma vus par le navigateur : ceux transmis par le Core quand il relaie,
+/// sinon ceux de la connexion (l'écouteur public est en HTTPS).
+fn seen(headers: &HeaderMap, peer: IpAddr) -> (String, bool) {
+    let get = |k: &str| headers.get(k).and_then(|v| v.to_str().ok());
+    if plain(peer).is_loopback() {
+        if let Some(h) = get("x-forwarded-host").and_then(clean_host) {
+            let https = get("x-forwarded-proto").is_some_and(|p| {
+                p.split(',')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .eq_ignore_ascii_case("https")
+            });
+            return (h.to_string(), https);
+        }
+    }
+    let h = get(header::HOST.as_str())
+        .and_then(clean_host)
+        .unwrap_or_default();
+    (h.to_string(), !plain(peer).is_loopback())
+}
+
+/// Le fichier où l'adresse du relais du Core est gardée.
+pub const RELAY_FILE: &str = "relay-base.txt";
+
+/// Une adresse de lien sûre : `http(s)://nom[:port]`, sans chemin.
+pub fn valid_base(b: &str) -> bool {
+    let rest = b
+        .strip_prefix("https://")
+        .or_else(|| b.strip_prefix("http://"));
+    rest.is_some_and(|h| clean_host(h).is_some())
+}
+
+/// Apprend l'adresse par laquelle le Core relaie Call, d'une requête de la régie qu'il a relayée.
+pub fn learn_relay(app: &App, headers: &HeaderMap, peer: IpAddr) {
+    if !plain(peer).is_loopback() || headers.get("x-strata-cockpit").is_none() {
+        return;
+    }
+    let Some(h) = headers
+        .get("x-forwarded-host")
+        .and_then(|v| v.to_str().ok())
+        .and_then(clean_host)
+    else {
+        return;
+    };
+    // Le port interne de Call n'est pas une adresse pour les invités.
+    let port = h.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok());
+    if port.is_some_and(|p| Some(p) == crate::internal_port()) {
+        return;
+    }
+    let (_, https) = seen(headers, peer);
+    let b = format!("{}://{h}", if https { "https" } else { "http" });
+    let mut cur = app.relay_base.lock().unwrap();
+    // Un nom (sous-domaine) vaut mieux qu'une adresse IP : on ne le remplace pas par une IP.
+    let named = |x: &str| {
+        let host = x.split("://").nth(1).unwrap_or("");
+        let host = host.rsplit_once(':').map_or(host, |(a, _)| a);
+        host.trim_matches(['[', ']']).parse::<IpAddr>().is_err()
+    };
+    let better = match cur.as_deref() {
+        None => true,
+        Some(c) if c == b => false,
+        Some(c) => named(&b) || !named(c) || (https && c.starts_with("http://")),
+    };
+    if better {
+        tracing::info!("guest links through the Core: {b}");
+        let _ = std::fs::write(app.data_dir.join(RELAY_FILE), &b);
+        *cur = Some(b);
+    }
+}
+
+/// Par où passent les liens des invités.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Via {
+    /// L'adresse réglée (`public_url`).
+    Url,
+    /// L'écouteur public de Call.
+    Public,
+    /// Le relais du Core (sous-domaine ou port + 10000).
+    Core,
+    /// Rien qui marche à coup sûr : l'adresse calculée.
+    Guess,
+}
+
+/// L'adresse des liens, et par où elle passe. Jamais un port où le Core demande une connexion :
+/// l'écouteur public s'il tourne, sinon le relais du Core (chemins `/j/` publics).
+pub fn choose(s: &Settings, https: Option<(u16, bool)>, relay: Option<&str>) -> (String, Via) {
+    if !s.public_url.is_empty() {
+        return (s.public_url.clone(), Via::Url);
+    }
+    let own = |port: u16| {
+        let h = host(s);
+        let h = if h.contains(':') { format!("[{h}]") } else { h };
+        if port == 443 {
+            format!("https://{h}")
+        } else {
+            format!("https://{h}:{port}")
+        }
+    };
+    let core_https = relay.filter(|r| r.starts_with("https://"));
+    match (https, core_https, relay) {
+        (Some((p, true)), _, _) => (own(p), Via::Public),
+        (_, Some(r), _) => (r.to_string(), Via::Core),
+        (Some((p, false)), _, _) => (own(p), Via::Public),
+        (None, None, Some(r)) => (r.to_string(), Via::Core),
+        (None, None, None) => (base(s), Via::Guess),
+    }
+}
+
+pub fn guest_base(app: &App) -> (String, Via) {
+    let https = *app.public_https.lock().unwrap();
+    let relay = app.relay_base.lock().unwrap().clone();
+    choose(&app.settings(), https, relay.as_deref())
+}
+
+/// L'accès des invités, pour la régie : l'adresse des liens et un avertissement discret.
+pub fn access(app: &App) -> serde_json::Value {
+    let s = app.settings();
+    let https = *app.public_https.lock().unwrap();
+    let (base, via) = guest_base(app);
+    let p = s.https_port;
+    let warning = match (via, https) {
+        (Via::Url, _) => None,
+        (_, Some((q, _))) if q == p => None,
+        (Via::Public, Some((q, _))) => Some(format!("Accès invités : port {p} indisponible · {q}")),
+        (Via::Core, _) if base.starts_with("https://") => Some(format!(
+            "Accès invités : port {p} indisponible · par le Core"
+        )),
+        (Via::Core, _) => Some(format!(
+            "Accès invités : port {p} indisponible · par le Core, sans HTTPS"
+        )),
+        _ => Some(format!("Accès invités : port {p} indisponible")),
+    };
+    serde_json::json!({
+        "base": base,
+        "via": match via { Via::Url => "url", Via::Public => "public", Via::Core => "core", Via::Guess => "guess" },
+        "port": https.map(|h| h.0),
+        "warning": warning,
+    })
+}
+
 /// Une limite par adresse IP, puis les en-têtes de sécurité.
 async fn protect(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
-    let ip = req
+    let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip())
         .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-    let host = req
-        .headers()
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .filter(|h| {
-            h.chars()
-                .all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c))
-        })
-        .unwrap_or_default()
-        .to_string();
+    let ip = client_ip(req.headers(), peer);
+    let (host, https) = seen(req.headers(), peer);
     let mut r = if !app.guard.allow(ip) {
         if req.uri().path() == "/j/api/ws" {
             app.guard.record(ip, "", "", "limited");
@@ -491,8 +696,9 @@ async fn protect(State(app): State<Arc<App>>, req: Request, next: Next) -> Respo
         next.run(req).await
     };
     let h = r.headers_mut();
+    let ws = if https { "wss" } else { "ws" };
     let csp = format!(
-        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; connect-src 'self' wss://{host}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; connect-src 'self' {ws}://{host}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     );
     let set = |h: &mut axum::http::HeaderMap, k: &'static str, v: &str| {
         if let Ok(v) = HeaderValue::from_str(v) {
@@ -503,7 +709,9 @@ async fn protect(State(app): State<Arc<App>>, req: Request, next: Next) -> Respo
     set(h, "x-frame-options", "DENY");
     set(h, "x-content-type-options", "nosniff");
     set(h, "referrer-policy", "no-referrer");
-    set(h, "strict-transport-security", "max-age=31536000");
+    if https {
+        set(h, "strict-transport-security", "max-age=31536000");
+    }
     set(h, "cross-origin-opener-policy", "same-origin");
     set(h, "cross-origin-resource-policy", "same-origin");
     set(
@@ -542,7 +750,7 @@ async fn guest_page(State(app): State<Arc<App>>, uri: Uri) -> Response {
             return crate::file(&format!("assets/{a}"));
         }
     }
-    if !rest.contains('/') && rest.contains('.') {
+    if !rest.contains('/') && rest.contains('.') && rest != "index.html" {
         return crate::file(rest);
     }
     let mut r = crate::file("guest.html");
@@ -580,5 +788,61 @@ mod tests {
             "localhost"
         )
         .is_ok());
+    }
+
+    #[test]
+    fn client_address() {
+        let mut h = HeaderMap::new();
+        let guest: IpAddr = "198.51.100.4".parse().unwrap();
+        let lo: IpAddr = "127.0.0.1".parse().unwrap();
+        // En direct : l'adresse de la connexion, X-Forwarded-For ignoré.
+        h.insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+        assert_eq!(client_ip(&h, guest), guest);
+        // Par le Core (127.0.0.1) : sa chaîne, la dernière adresse non locale.
+        assert_eq!(client_ip(&h, lo), "203.0.113.9".parse::<IpAddr>().unwrap());
+        h.insert(
+            "x-forwarded-for",
+            "1.2.3.4, 198.51.100.4, 127.0.0.1".parse().unwrap(),
+        );
+        assert_eq!(client_ip(&h, lo), guest);
+        h.remove("x-forwarded-for");
+        assert_eq!(client_ip(&h, lo), lo);
+        assert_eq!(client_ip(&h, "::ffff:198.51.100.4".parse().unwrap()), guest);
+    }
+
+    #[test]
+    fn link_base() {
+        let s = Settings {
+            public_ip: "203.0.113.7".into(),
+            ..Settings::default()
+        };
+        // L'écouteur public avec un vrai certificat : direct.
+        assert_eq!(
+            choose(&s, Some((443, true)), Some("https://call.srv.fr")),
+            ("https://203.0.113.7".into(), Via::Public)
+        );
+        // 443 pris, repli auto-signé : le relais du Core en HTTPS d'abord.
+        assert_eq!(
+            choose(&s, Some((8443, false)), Some("https://call.srv.fr")),
+            ("https://call.srv.fr".into(), Via::Core)
+        );
+        assert_eq!(
+            choose(&s, Some((8443, false)), None),
+            ("https://203.0.113.7:8443".into(), Via::Public)
+        );
+        assert_eq!(
+            choose(&s, None, Some("http://10.0.0.5:18107")),
+            ("http://10.0.0.5:18107".into(), Via::Core)
+        );
+        assert_eq!(choose(&s, None, None).1, Via::Guess);
+        let u = Settings {
+            public_url: "https://call.exemple.fr".into(),
+            ..s
+        };
+        assert_eq!(choose(&u, None, None).1, Via::Url);
+        assert!(valid_base("https://call.srv.fr"));
+        assert!(valid_base("http://10.0.0.5:18107"));
+        assert!(!valid_base("https://x/y"));
+        assert!(!valid_base("javascript:x"));
     }
 }

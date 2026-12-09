@@ -43,6 +43,12 @@ page, signalisation, média, relais). Rien du côté public ne mène à la régi
 Ports, adresse publique (NAT 1:1), certificat (Let's Encrypt, fichiers ou de soi) : Réglages ›
 Call › Côté public, Média et relais.
 
+Sans écouteur public (443 pris ou interdit), Call essaie le port de repli (8443 par défaut), et
+les invités passent aussi par le Core : `/j/` est public dans la fiche (`[relay] public`), donc
+`https://call.<serveur>/j/<jeton>` ou `https://<serveur>:18107/j/<jeton>` s'ouvre sans compte
+Strata. La régie l'indique (« Accès invités : port 443 indisponible »), l'état est dans Réglages ›
+Call › Côté public.
+
 ## Droits
 
 `call.access` (voir), `call.channels` (placer, raccrocher, équipement), `call.invite` (inviter),

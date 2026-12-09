@@ -31,7 +31,7 @@ mod turn;
 mod user;
 
 use axum::{
-    extract::State,
+    extract::{ConnectInfo, State},
     http::{header, HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::get,
@@ -39,6 +39,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 use std::{
+    net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
     time::Duration,
@@ -76,6 +77,12 @@ pub struct App {
     pub public: Mutex<Vec<(String, Option<String>)>>,
     pub mos: mos::Mos,
     pub mail_wake: tokio::sync::Notify,
+    /// L'écouteur public HTTPS qui tourne : son port effectif, et un certificat reconnu par les
+    /// navigateurs (Let's Encrypt ou fichiers) ou non (auto-signé).
+    pub public_https: Mutex<Option<(u16, bool)>>,
+    /// L'adresse par laquelle le Core relaie Call (`https://call.serveur` ou
+    /// `https://10.0.0.5:18107`), apprise des requêtes de la régie ; gardée dans `relay-base.txt`.
+    pub relay_base: Mutex<Option<String>>,
     settings: RwLock<Arc<Settings>>,
     write: Mutex<()>,
     mxl: Mutex<Option<Arc<Mxl>>>,
@@ -137,7 +144,7 @@ impl App {
 
     /// Le lien d'un invité (côté public).
     pub fn link(&self, token: &str) -> String {
-        format!("{}/j/{token}", public::base(&self.settings()))
+        format!("{}/j/{token}", public::guest_base(self).0)
     }
 
     /// Le planificateur d'e-mails a peut-être quelque chose à faire.
@@ -218,8 +225,22 @@ async fn web(uri: Uri) -> Response {
     file("index.html")
 }
 
+/// Le port de l'écouteur interne (`STRATA_APP_BIND`).
+pub fn internal_port() -> Option<u16> {
+    std::env::var("STRATA_APP_BIND")
+        .unwrap_or_else(|_| "127.0.0.1:8107".into())
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse().ok())
+}
+
 /// Qui est connecté, ce qu'il peut faire, le serveur.
-async fn me(State(s): State<Arc<App>>, headers: HeaderMap, me: User) -> Json<Value> {
+async fn me(
+    State(s): State<Arc<App>>,
+    ConnectInfo(from): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    me: User,
+) -> Json<Value> {
+    public::learn_relay(&s, &headers, from.ip());
     let rights = json!({
         "access": s.access(&me),
         "channels": can(&me, "call.channels"),
@@ -304,6 +325,13 @@ async fn main() {
             turn,
             turn_secret: turn_secret.clone(),
             public: Mutex::new(Vec::new()),
+            public_https: Mutex::new(None),
+            relay_base: Mutex::new(
+                std::fs::read_to_string(data_dir.join(public::RELAY_FILE))
+                    .ok()
+                    .map(|x| x.trim().to_string())
+                    .filter(|x| public::valid_base(x)),
+            ),
             mos: mos::Mos::default(),
             mail_wake: tokio::sync::Notify::new(),
             settings: RwLock::new(Arc::new(settings.clone())),
@@ -386,6 +414,8 @@ async fn main() {
         .merge(api::routes())
         .merge(ext::routes())
         .merge(signal::routes())
+        // L'invité par le relais du Core (`[relay] public = ["/j/"]`), sans compte.
+        .merge(public::guest_routes(app.clone()))
         .fallback(web)
         .with_state(app.clone());
     let listener = match tokio::net::TcpListener::bind(&bind).await {

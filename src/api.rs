@@ -173,6 +173,7 @@ pub fn snapshot(app: &App) -> Value {
         "linkHours": s.link_hours,
         "openDefault": s.open_default,
         "closeDefault": s.close_default,
+        "access": crate::public::access(app),
         "public": crate::public::describe(app).into_iter().map(|(w, e)| json!({"what": w, "error": e})).collect::<Vec<_>>(),
         "channels": channels,
         "waiting": waiting,

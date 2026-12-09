@@ -176,6 +176,7 @@ export function Channels({ s, me, onInvite }: { s: State; me: Me; onInvite: () =
           </HoldButton>
         )}
         <span className="cl-sp" />
+        <AccessWarning s={s} />
         {me.rights.invite && (
           <button type="button" className="st-btn primary" onClick={onInvite}>
             <Plus size={15} />
@@ -482,4 +483,16 @@ function ChannelCard({
 /** Le téléphone n'est pas tenu dans le sens du format du canal. */
 function wrongWay(g: Guest, fmt: Fmt): boolean {
   return g.phone && (fmt === '16:9' ? g.portrait : !g.portrait);
+}
+
+/** L'accès des invités quand l'écouteur public ne tourne pas sur son port. */
+export function AccessWarning({ s }: { s: State }) {
+  const w = s.access?.warning;
+  if (!w) return null;
+  return (
+    <span className="cl-access" title={s.access.base}>
+      <span className="cl-dot warn" />
+      {w}
+    </span>
+  );
 }

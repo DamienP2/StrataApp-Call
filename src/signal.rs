@@ -104,8 +104,9 @@ pub async fn guest_ws(
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_string();
+    let ip = crate::public::client_ip(&headers, from.ip());
     ws.max_message_size(1 << 20)
-        .on_upgrade(move |s| guest_session(app, q.t, ua, from.ip(), s))
+        .on_upgrade(move |s| guest_session(app, q.t, ua, ip, s))
 }
 
 async fn send(sink: &mut futures_util::stream::SplitSink<WebSocket, Message>, v: Value) -> bool {
@@ -267,7 +268,7 @@ async fn guest_session(
     let (tu, tp) = crate::turn::credentials(&app.turn_secret, &inv.id, now_ms() / 1000 + 12 * 3600);
     let welcome = json!({
         "t": "welcome", "name": inv.name, "show": inv.show, "air": inv.air, "kind": inv.kind,
-        "fmt": inv.fmt, "ice": s.ice_servers(&crate::public::host(&s), &tu, &tp), "quality": s.max_quality, "phone": phone,
+        "fmt": inv.fmt, "ice": s.ice_servers(&crate::public::host(&s), &tu, &tp, app.public_https.lock().unwrap().map(|h| h.0)), "quality": s.max_quality, "phone": phone,
         "demo": app.demo.is_some(),
     });
     let ok = send(&mut sink, welcome).await;

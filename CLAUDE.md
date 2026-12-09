@@ -22,6 +22,27 @@ régie (navigateur, derrière le Core) ──► écouteur INTERNE (STRATA_APP_B
   Core, l'API interne. Le public (`publicBind`:`httpsPort`, HTTPS obligatoire) : seulement la page
   des invités, leur signalisation et le relais TURN. Aucune route publique vers la régie, le Core,
   les flux. Le routeur public (`public::router`) n'a que `/j/api/ws` et `/j/{*rest}`.
+- **Par le Core aussi.** La fiche déclare `[relay] public = ["/j/"]` et l'écouteur interne sert
+  les mêmes routes (`public::guest_routes`, même garde) : un invité entre sans compte Strata par
+  `call.<serveur>/j/<jeton>` ou `<serveur>:18107/j/<jeton>`. Tout le reste (`/`, `/api/*`,
+  `/strata/*`) reste derrière la session du Core ; `/j/index.html` rend la page invité, jamais la
+  régie. Le WebSocket `/j/api/ws` passe le relais (même origine : le contrôle `other_site` du
+  Core l'accepte ; pas de cookie sur un chemin public). Le média reste direct (UDP/TCP + TURN 3478).
+- **IP de l'invité** (`public::client_ip`) : celle de la connexion ; si elle vient de 127.0.0.1
+  (le Core), la dernière adresse non locale de `X-Forwarded-For`. Nom et schéma vus par le
+  navigateur : `X-Forwarded-Host`/`-Proto` du Core (CSP `ws://` ou `wss://`, HSTS en HTTPS seulement).
+- **Adresse des liens** (`public::choose`) : `publicUrl` ; sinon l'écouteur public s'il tourne
+  avec un certificat reconnu ; sinon le relais du Core en HTTPS ; sinon l'écouteur public
+  auto-signé ; sinon le relais du Core en clair. Jamais un port où le Core demande une connexion.
+  L'adresse du relais du Core est apprise de `X-Forwarded-Host`/`-Proto` des requêtes de la
+  régie à `/api/me` (venues de 127.0.0.1 avec `X-Strata-Cockpit`), un nom préféré à une IP,
+  gardée dans `relay-base.txt`.
+- **Écouteur public indisponible** (port pris, pas les droits) : Call continue ; il essaie
+  `httpsFallback` (8443 par défaut, 0 : aucun). L'état (`app.public_https` : port effectif,
+  certificat reconnu) est dans l'état de la régie (`access {base, via, port, warning}`, affiché
+  discrètement : « Accès invités : port 443 indisponible · 8443 | · par le Core ») et dans
+  Réglages › Call › Côté public. Les serveurs ICE ne donnent `turns:` que sur le port HTTPS qui
+  tourne.
 - **Média : webrtc-rs + ffmpeg**, comme Air (pas de GStreamer : aucun autre plugin ne l'utilise,
   et la chaîne existante est MXL + ffmpeg). webrtc-rs (0.21) ne fait que le transport (ICE,
   DTLS, SRTP) ; le RTP arrivé (H.264/VP8, Opus) part vers des ffmpeg qui décodent en UYVY 1080p
@@ -228,6 +249,7 @@ node tests/e2e/regie.js <captures>              # régie : glisser-déposer, éc
 node tests/e2e/guest.js <captures>              # invité téléphone 390×844 + orientation, refus
 node tests/e2e/builtin.js <captures>            # (demo.sh builtin) Parler → « La régie vous parle »
 node tests/e2e/relay.js [tls]                   # WebRTC réel par le relais seul (TURN TCP, ou TLS)
+CORE_USER=… CORE_PASS=… node tests/e2e/core.js <captures>   # par un vrai Core, sans compte (ci-dessous)
 ```
 
 `STRATA_CALL_DEMO=1` : quatre canaux, invités en attente et en test (Thomas finit son test et
@@ -237,6 +259,11 @@ Essais unitaires : affectation des canaux et échanges, connexion automatique (j
 l'antenne), jetons (inconnu, tôt, expiré, révoqué), états des tests, heures et préréglages,
 planification des e-mails, TURN (défi, allocation, refus d'un pair étranger ou d'un port hors
 plage, relais dans les deux sens en TCP, identifiants expirés ou d'une autre invitation).
+
+Essai par un vrai Core (`core.js`) : Core local (`strata-core --bind 127.0.0.1:8080`, Call
+dans `apps/call/` et actif, sans `[run]`), Call en démo avec son port HTTPS occupé et sans repli :
+la régie connectée apprend `http://127.0.0.1:18107`, un navigateur sans cookie ouvre le lien,
+fait le test et part seul sur le canal voulu ; la régie sans session est renvoyée à la connexion.
 
 **Non testable ici** : Internet et les NAT réels, les vrais flux ST 2110/MXL et les destinations
 du Core, l'affichage des réglages dans le Core, l'envoi SMTP réel, Let's Encrypt, un tally de
@@ -251,3 +278,5 @@ exposition, lampe), l'enregistrement Off réel par ffmpeg.
   `/api/ext/events` en attendant).
 - La notion d'écouteur public (DMZ) d'un plugin : ports à ouvrir, certificat, affichage dans le
   Core.
+- L'adresse publique d'un plugin par le relais (sous-domaine ou port + 10 000, HTTPS ou non) donnée
+  au plugin (variable d'environnement ou en-tête), au lieu de l'apprendre des requêtes de la régie.

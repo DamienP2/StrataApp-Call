@@ -51,6 +51,8 @@ pub struct Settings {
     pub public_bind: String,
     /// Le port HTTPS public (page invité, signalisation, relais TURN/TLS).
     pub https_port: u16,
+    /// Le port de repli quand `https_port` est pris ou interdit (0 : aucun).
+    pub https_fallback: u16,
     /// Le certificat : « acme » (Let's Encrypt, nom de `public_url`), « files », « self ».
     pub tls_mode: String,
     pub tls_cert: String,
@@ -102,6 +104,7 @@ impl Default for Settings {
             public_ip: String::new(),
             public_bind: String::new(),
             https_port: 443,
+            https_fallback: 8443,
             tls_mode: "acme".into(),
             tls_cert: String::new(),
             tls_key: String::new(),
@@ -248,7 +251,14 @@ impl Settings {
 
     /// Les serveurs ICE donnés au navigateur d'un invité : le relais intégré (STUN, TURN en UDP,
     /// en TCP et en TLS sur le port HTTPS), avec ses identifiants temporaires.
-    pub fn ice_servers(&self, host: &str, user: &str, pass: &str) -> serde_json::Value {
+    /// Les serveurs ICE donnés à l'invité ; `turns` : le port HTTPS public s'il tourne.
+    pub fn ice_servers(
+        &self,
+        host: &str,
+        user: &str,
+        pass: &str,
+        turns: Option<u16>,
+    ) -> serde_json::Value {
         if !self.relay || host.is_empty() {
             return serde_json::json!([]);
         }
@@ -258,16 +268,16 @@ impl Settings {
             host.to_string()
         };
         let p = self.turn_port;
+        let mut urls = vec![
+            format!("turn:{h}:{p}?transport=udp"),
+            format!("turn:{h}:{p}?transport=tcp"),
+        ];
+        if let Some(t) = turns {
+            urls.push(format!("turns:{h}:{t}?transport=tcp"));
+        }
         serde_json::json!([
             { "urls": [format!("stun:{h}:{p}")] },
-            {
-                "urls": [
-                    format!("turn:{h}:{p}?transport=udp"),
-                    format!("turn:{h}:{p}?transport=tcp"),
-                    format!("turns:{h}:{}?transport=tcp", self.https_port),
-                ],
-                "username": user, "credential": pass,
-            },
+            { "urls": urls, "username": user, "credential": pass },
         ])
     }
 }
@@ -300,11 +310,13 @@ mod tests {
         assert_eq!(s.public_host().as_deref(), Some("call.exemple.fr"));
         s.public_url = "https://call.exemple.fr".into();
         assert_eq!(s.public_host().as_deref(), Some("call.exemple.fr"));
-        let ice = s.ice_servers("call.exemple.fr", "u", "p");
+        let ice = s.ice_servers("call.exemple.fr", "u", "p", Some(443));
         assert_eq!(ice[1]["urls"][2], "turns:call.exemple.fr:443?transport=tcp");
+        let ice = s.ice_servers("call.exemple.fr", "u", "p", None);
+        assert_eq!(ice[1]["urls"].as_array().unwrap().len(), 2);
         s.relay = false;
         assert_eq!(
-            s.ice_servers("call.exemple.fr", "u", "p"),
+            s.ice_servers("call.exemple.fr", "u", "p", Some(443)),
             serde_json::json!([])
         );
     }

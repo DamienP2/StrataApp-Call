@@ -112,28 +112,46 @@ fn choices(app: &App) -> Choices {
 /// L'état des écouteurs publics, en une ligne (les erreurs d'abord).
 fn public_status(app: &App, fr: bool) -> String {
     let st = crate::public::describe(app);
-    let errs: Vec<String> = st.iter().filter_map(|(_, e)| e.clone()).collect();
-    if !errs.is_empty() {
-        return errs.join(" · ");
-    }
     let s = app.settings();
-    if st.is_empty() {
-        return String::new();
-    }
-    let relay = if s.relay {
-        format!(" · TURN {} UDP/TCP", s.turn_port)
-    } else {
-        String::new()
+    let https = *app.public_https.lock().unwrap();
+    let (base, via) = crate::public::guest_base(app);
+    let w = |en: &str, f: &str| if fr { f.to_string() } else { en.to_string() };
+    let mut parts = Vec::new();
+    // L'écouteur public : le port effectif, ou pourquoi il ne tourne pas.
+    parts.push(match https {
+        Some((p, _)) if p == s.https_port => format!("HTTPS {p} {}", w("running", "en service")),
+        Some((p, _)) => format!(
+            "HTTPS {} {} · {} {p} {}",
+            s.https_port,
+            w("unavailable", "indisponible"),
+            w("fallback", "repli"),
+            w("running", "en service")
+        ),
+        None => format!(
+            "HTTPS {} {}",
+            s.https_port,
+            w("unavailable", "indisponible")
+        ),
+    });
+    let via = match via {
+        crate::public::Via::Url => w("set address", "adresse réglée"),
+        crate::public::Via::Public => w("public side", "côté public"),
+        crate::public::Via::Core => w("through the Core", "par le Core"),
+        crate::public::Via::Guess => w("not reachable", "non joignable"),
     };
-    format!(
-        "{} {} · HTTPS {}{relay} · {} {}–{}",
-        if fr { "En service :" } else { "Running:" },
-        crate::public::base(&s),
-        s.https_port,
-        if fr { "média" } else { "media" },
+    parts.push(format!("{} {base} ({via})", w("Links:", "Liens :")));
+    if s.relay {
+        parts.push(format!("TURN {} UDP/TCP", s.turn_port));
+    }
+    parts.push(format!(
+        "{} {}–{}",
+        w("media", "média"),
         s.udp_min,
         s.udp_max
-    )
+    ));
+    let errs: Vec<String> = st.iter().filter_map(|(_, e)| e.clone()).collect();
+    parts.extend(errs);
+    parts.join(" · ")
 }
 
 fn doc(app: &App, fr: bool) -> Value {
@@ -240,6 +258,7 @@ fn doc(app: &App, fr: bool) -> Value {
                         { "key": "publicBind", "type": "text", "label": w("Local address of the public interface", "Adresse locale de l'interface publique"), "value": s.public_bind,
                           "placeholder": w("automatic", "automatique") },
                         { "key": "httpsPort", "type": "number", "label": w("HTTPS port", "Port HTTPS"), "value": s.https_port, "min": 1, "max": 65535, "step": 1 },
+                        { "key": "httpsFallback", "type": "number", "label": w("Fallback port (0: none)", "Port de repli (0 : aucun)"), "value": s.https_fallback, "min": 0, "max": 65535, "step": 1 },
                         { "key": "tlsMode", "type": "select", "label": w("Certificate", "Certificat"), "value": s.tls_mode,
                           "options": [opt("acme", "Let's Encrypt"), opt("files", w("Files", "Fichiers")), opt("self", w("Self-signed (tests)", "Auto-signé (essais)"))] },
                         { "key": "tlsCert", "type": "text", "label": w("Certificate file (PEM)", "Fichier du certificat (PEM)"), "value": s.tls_cert, "placeholder": "/etc/ssl/call/fullchain.pem" },
@@ -432,6 +451,7 @@ fn apply(
                 s.public_bind = ip;
             }
             "httpsPort" => s.https_port = num(v).unwrap_or(443.0) as u16,
+            "httpsFallback" => s.https_fallback = num(v).unwrap_or(8443.0) as u16,
             "tlsMode" => s.tls_mode = text(v),
             "tlsCert" => s.tls_cert = text(v).trim().to_string(),
             "tlsKey" => s.tls_key = text(v).trim().to_string(),

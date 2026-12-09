@@ -12,6 +12,9 @@ core = ">=0.5.104, <1"
 [run]
 command = "bin/strata-call"
 
+[relay]
+public = ["/j/"]   # la page de l'invité et sa signalisation, sans compte Strata
+
 [mos]
 kind = "guest"
 objects = "/strata/mos/objects"
