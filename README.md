@@ -1,0 +1,60 @@
+# Strata Call
+
+Des invités en visio pour l'antenne, depuis leur navigateur (téléphone ou ordinateur, sans rien
+installer). Plugin du Core (port 8107), ouvert depuis Strata Core.
+
+- **Canaux** : quatre canaux. Les invités testés attendent à gauche ; on les glisse sur un canal
+  (échange si le canal est pris), d'un canal à l'autre ou en attente. Par canal : image, tally
+  ANTENNE / PRÉVISU, qualité du réseau, tests, vumètre, gain, format 16:9 | 9:16, « Retour » (ce
+  que l'invité voit vraiment), équipement de l'invité, raccrocher.
+- **Sorties** : chaque canal sort vers les flux du Core (destination « Call 1…4 » : l'image et le
+  micro de l'invité), par MXL et le mécanisme `[outputs]` du Core.
+- **Retour** : par canal, une source vidéo et un son (« Intégré » ou une source séparée, un N-1),
+  plus l'intercom par-dessus. Réglés dans le Core.
+- **Intercom** : « Matrice » (chaque canal donne ses ports à la matrice d'ordres ; la régie parle
+  depuis ses panels) ou « Intégré » (Parler maintenu ou verrouillé, Écouter, Couper, Parler à
+  tous). L'invité n'a aucun bouton : son micro sert aussi d'ordre retour.
+- **Invitations** : e-mail (planifié ou tout de suite), lien et QR code ; trois heures (envoi,
+  ouverture, fermeture du lien) ; canal voulu (l'invité y va seul à la fin de son test si le canal
+  est libre et pas à l'antenne) ; révocation à tout moment ; journal des connexions.
+- **Invité** : Bienvenue → caméra → micro → son → réseau → « Tournez votre téléphone » si besoin →
+  « C'est prêt » → le retour en plein écran, son image en incrustation, « La régie vous parle »,
+  ANTENNE, demande d'accord pour rallumer caméra ou micro. Seul bouton : Quitter.
+- **Off** : entretien journaliste ↔ invité enregistré (mixé ou pistes séparées), lecture, envoi
+  vers le stockage du Core.
+- **Newsroom** : chaque invitation est un objet MOS `call:<id>` (état en direct), et une API
+  interne permet à Newsroom de créer et suivre les invitations (voir CLAUDE.md).
+
+Tous les réglages (sorties, retours, intercom, côté public, certificat, ports, relais, e-mail,
+qualités) sont dans le Core, Réglages › Call. L'interface du plugin ne garde que les gestes.
+
+## Déploiement (DMZ)
+
+Deux écouteurs : l'interne (`STRATA_APP_BIND`, régie et Core) et le public (invités seulement :
+page, signalisation, média, relais). Rien du côté public ne mène à la régie, au Core ou aux flux.
+
+| Ouvrir vers Internet | Pour |
+|---|---|
+| TCP 443 | page des invités (HTTPS), signalisation (WSS), relais TURN en TLS, Let's Encrypt (TLS-ALPN-01) |
+| UDP + TCP 3478 | STUN et relais TURN |
+| UDP + TCP 40000–40099 | média WebRTC (UDP) et ICE-TCP |
+| Sortant | SMTP (e-mails), Let's Encrypt (ACME) |
+
+Ports, adresse publique (NAT 1:1), certificat (Let's Encrypt, fichiers ou de soi) : Réglages ›
+Call › Côté public, Média et relais.
+
+## Droits
+
+`call.access` (voir), `call.channels` (placer, raccrocher, équipement), `call.invite` (inviter),
+`call.talk` (parler, mode Intégré), `call.off` (Off et enregistrer).
+
+## Développement
+
+```sh
+cd web && npm ci && npm run build && cd ..
+cargo build --release
+tests/e2e/demo.sh            # démo : régie http://127.0.0.1:8107, invités https://127.0.0.1:8443/j/…
+```
+
+`STRATA_CALL_DEMO=1` simule quatre canaux, des invités en attente et en test, des vumètres, un Off
+et des enregistrements. `STRATA_CALL_DEV=1` : un utilisateur de développement sans le Core.

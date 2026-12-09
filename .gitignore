@@ -1,0 +1,6 @@
+/target
+/data
+/dist
+/build
+web/node_modules
+web/dist

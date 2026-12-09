@@ -1,0 +1,716 @@
+//! Les images et le son, par ffmpeg (comme Air) : webrtc-rs ne fait que le transport.
+//!
+//! - **Arrivée** (un invité sur un canal) : son RTP (H.264 ou VP8, Opus) part vers deux ffmpeg
+//!   qui décodent ; l'image sort en UYVY 1920 × 1080 (cadrée selon le format du canal), le son en
+//!   float32 48 kHz stéréo. Le canal les écrit dans ses flux MXL (`engine`).
+//! - **Retour** : l'image de la source réglée (MXL) est codée en H.264 (ligne de base, latence
+//!   faible), le son du retour (mixé avec l'intercom par `engine`) en Opus ; le RTP repart dans les
+//!   pistes du lien de l'invité.
+//! - **Enregistrement** (Off) : le RTP des deux navigateurs vers un ffmpeg qui écrit le fichier.
+use std::{
+    collections::VecDeque,
+    io::{Read, Write},
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{sync_channel, SyncSender},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+use crate::{image, model::Fmt, rtc::Peer};
+
+/// La taille des images des canaux.
+pub const W: usize = 1920;
+pub const H: usize = 1080;
+/// Le son : 48 kHz stéréo.
+pub const RATE: usize = 48_000;
+/// Au plus 300 ms de son en réserve (au-delà, le plus vieux part).
+const RING_MAX: usize = RATE * 2 * 3 / 10;
+
+/// Le programme : `STRATA_FFMPEG`, sinon `ffmpeg` du système.
+pub fn ffmpeg() -> PathBuf {
+    std::env::var("STRATA_FFMPEG")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("ffmpeg"))
+}
+
+/// Un ffmpeg lancé, arrêté quand on le lâche.
+pub struct Proc {
+    child: Child,
+}
+
+impl Proc {
+    pub fn spawn(task: &str, args: &[String], stdin: bool, stdout: bool) -> std::io::Result<Proc> {
+        let mut c = Command::new(ffmpeg());
+        c.args(["-hide_banner", "-nostats", "-loglevel", "error"])
+            .args(args)
+            .env("STRATA_TASK", task)
+            .stdin(if stdin { Stdio::piped() } else { Stdio::null() })
+            .stdout(if stdout {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stderr(Stdio::piped());
+        let mut child = c.spawn()?;
+        // Ses erreurs dans le journal, préfixées.
+        if let Some(mut err) = child.stderr.take() {
+            let task = task.to_string();
+            std::thread::spawn(move || {
+                let mut s = String::new();
+                let _ = err.read_to_string(&mut s);
+                for l in s.lines().filter(|l| !l.trim().is_empty()).take(20) {
+                    tracing::debug!("ffmpeg {task}: {l}");
+                }
+            });
+        }
+        Ok(Proc { child })
+    }
+
+    fn stdout(&mut self) -> Option<std::process::ChildStdout> {
+        self.child.stdout.take()
+    }
+
+    fn stdin(&mut self) -> Option<ChildStdin> {
+        self.child.stdin.take()
+    }
+
+    pub fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// Arrêt propre (SIGINT : ffmpeg ferme son fichier), puis tué au bout de `wait`.
+    pub fn finish(mut self, wait: Duration) {
+        unsafe {
+            libc::kill(self.child.id() as i32, libc::SIGINT);
+        }
+        let t = Instant::now();
+        while t.elapsed() < wait {
+            if !self.alive() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Deux ports UDP locaux libres qui se suivent (RTP pair, RTCP impair) pour un ffmpeg.
+pub fn local_ports() -> u16 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..500 {
+        let p = 47000 + ((NEXT.fetch_add(2, Ordering::Relaxed)) % 2000) as u16;
+        let a = std::net::UdpSocket::bind(("127.0.0.1", p));
+        let b = std::net::UdpSocket::bind(("127.0.0.1", p + 1));
+        if a.is_ok() && b.is_ok() {
+            return p;
+        }
+    }
+    0
+}
+
+/// La description SDP d'un flux RTP reçu en local.
+pub fn sdp(streams: &[(u16, &str)]) -> String {
+    let mut s = String::from(
+        "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=Strata Call\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n",
+    );
+    for (port, mime) in streams {
+        match mime.to_ascii_lowercase().as_str() {
+            "video/h264" => s += &format!("m=video {port} RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1\r\n"),
+            "video/vp8" => s += &format!("m=video {port} RTP/AVP 96\r\na=rtpmap:96 VP8/90000\r\n"),
+            _ => s += &format!("m=audio {port} RTP/AVP 111\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 stereo=1\r\n"),
+        }
+    }
+    s
+}
+
+/// Le cadrage de l'image d'un invité dans 1920 × 1080 : 16:9 au mieux (bandes si besoin) ;
+/// 9:16 (téléphone vertical) au centre, sur la même image floutée.
+pub fn frame_filter(fmt: Fmt) -> String {
+    match fmt {
+        Fmt::Wide => format!("scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=uyvy422"),
+        Fmt::Tall => format!(
+            "split[a][b];[a]scale=480:270:force_original_aspect_ratio=increase,crop=480:270,boxblur=12:2,eq=brightness=-0.12,scale={W}:{H}[bg];\
+             [b]scale={W}:{H}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,format=uyvy422"
+        ),
+    }
+}
+
+const RTP_IN: [&str; 12] = [
+    "-protocol_whitelist",
+    "file,udp,rtp",
+    "-fflags",
+    "nobuffer",
+    "-flags",
+    "low_delay",
+    "-reorder_queue_size",
+    "64",
+    "-max_delay",
+    "150000",
+    "-analyzeduration",
+    "1000000",
+];
+
+fn args(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+/// Ce qui arrive d'un invité, décodé.
+pub struct Feed {
+    /// La dernière image (UYVY W × H) et quand elle est arrivée.
+    pub frame: Mutex<Option<(Instant, Arc<Vec<u8>>)>>,
+    /// Le son, entrelacé stéréo.
+    pub ring: Mutex<VecDeque<f32>>,
+    /// La vignette de la régie.
+    pub thumb: Mutex<Option<Vec<u8>>>,
+}
+
+impl Feed {
+    fn new() -> Arc<Feed> {
+        Arc::new(Feed {
+            frame: Mutex::new(None),
+            ring: Mutex::new(VecDeque::new()),
+            thumb: Mutex::new(None),
+        })
+    }
+
+    /// `n` échantillons stéréo (2 × n valeurs) ; du silence s'il en manque.
+    pub fn pull(&self, n: usize, out: &mut Vec<f32>) {
+        out.clear();
+        let mut r = self.ring.lock().unwrap();
+        if r.len() > RING_MAX {
+            let drop = r.len() - RATE * 2 / 10;
+            r.drain(..drop);
+        }
+        let take = (2 * n).min(r.len()) & !1;
+        out.extend(r.drain(..take));
+        out.resize(2 * n, 0.0);
+    }
+}
+
+/// L'arrivée d'un invité sur un canal : deux décodeurs.
+pub struct Ingest {
+    pub guest: String,
+    pub fmt: Fmt,
+    pub feed: Arc<Feed>,
+    peer: Arc<Peer>,
+    ports: (u16, u16),
+    stop: Arc<AtomicBool>,
+    _procs: Vec<Proc>,
+}
+
+impl Ingest {
+    pub fn start(
+        n: u8,
+        guest: &str,
+        fmt: Fmt,
+        peer: Arc<Peer>,
+        tmp: &Path,
+    ) -> Result<Ingest, String> {
+        let mime = peer
+            .video_mime
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| "video/H264".into());
+        let (vp, ap) = (local_ports(), local_ports());
+        if vp == 0 || ap == 0 {
+            return Err("no free local port".into());
+        }
+        let vs = tmp.join(format!("ch{n}-video.sdp"));
+        let a_s = tmp.join(format!("ch{n}-audio.sdp"));
+        std::fs::write(&vs, sdp(&[(vp, &mime)])).map_err(|e| e.to_string())?;
+        std::fs::write(&a_s, sdp(&[(ap, "audio")])).map_err(|e| e.to_string())?;
+        let feed = Feed::new();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut a = args(&RTP_IN);
+        a.extend([
+            "-i".into(),
+            vs.display().to_string(),
+            "-an".into(),
+            "-vf".into(),
+            frame_filter(fmt),
+        ]);
+        a.extend(args(&[
+            "-fps_mode",
+            "passthrough",
+            "-pix_fmt",
+            "uyvy422",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ]));
+        let mut vproc = Proc::spawn(&format!("Call {n} · image"), &a, false, true)
+            .map_err(|e| format!("ffmpeg: {e}"))?;
+        let mut a = args(&RTP_IN);
+        a.extend(["-i".into(), a_s.display().to_string(), "-vn".into()]);
+        a.extend(args(&[
+            "-af",
+            "aresample=async=1000",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-f",
+            "f32le",
+            "pipe:1",
+        ]));
+        let mut aproc = Proc::spawn(&format!("Call {n} · son"), &a, false, true)
+            .map_err(|e| format!("ffmpeg: {e}"))?;
+        if let Some(mut out) = vproc.stdout() {
+            let (feed, stop) = (feed.clone(), stop.clone());
+            std::thread::Builder::new()
+                .name(format!("call{n}-video-in"))
+                .spawn(move || {
+                    let mut last_thumb = Instant::now() - Duration::from_secs(1);
+                    loop {
+                        let mut buf = vec![0u8; W * H * 2];
+                        if out.read_exact(&mut buf).is_err() || stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if last_thumb.elapsed() >= Duration::from_millis(250) {
+                            last_thumb = Instant::now();
+                            *feed.thumb.lock().unwrap() = image::thumb_jpeg(&buf, W, H);
+                        }
+                        *feed.frame.lock().unwrap() = Some((Instant::now(), Arc::new(buf)));
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        if let Some(mut out) = aproc.stdout() {
+            let (feed, stop) = (feed.clone(), stop.clone());
+            std::thread::Builder::new()
+                .name(format!("call{n}-audio-in"))
+                .spawn(move || {
+                    let mut buf = vec![0u8; 480 * 2 * 4];
+                    while let Ok(()) = out.read_exact(&mut buf) {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let mut r = feed.ring.lock().unwrap();
+                        r.extend(
+                            buf.as_chunks::<4>()
+                                .0
+                                .iter()
+                                .map(|b| f32::from_le_bytes(*b)),
+                        );
+                        if r.len() > RING_MAX {
+                            let d = r.len() - RING_MAX;
+                            r.drain(..d);
+                        }
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        {
+            let mut s = peer.sinks.lock().unwrap();
+            s.video.push(SocketAddr::from(([127, 0, 0, 1], vp)));
+            s.audio.push(SocketAddr::from(([127, 0, 0, 1], ap)));
+        }
+        peer.key_frame();
+        tracing::info!("channel {n}: receiving {guest} ({mime})");
+        Ok(Ingest {
+            guest: guest.to_string(),
+            fmt,
+            feed,
+            peer,
+            ports: (vp, ap),
+            stop,
+            _procs: vec![vproc, aproc],
+        })
+    }
+}
+
+impl Drop for Ingest {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let mut s = self.peer.sinks.lock().unwrap();
+        s.video.retain(|a| a.port() != self.ports.0);
+        s.audio.retain(|a| a.port() != self.ports.1);
+    }
+}
+
+/// Le retour d'un invité : la source réglée (MXL) en H.264, le son mixé en Opus.
+pub struct Return {
+    pub guest: String,
+    pub audio: SyncSender<Vec<f32>>,
+    pub thumb: Arc<Mutex<Option<Vec<u8>>>>,
+    /// Une image du retour est partie il y a peu.
+    pub live: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+}
+
+/// Ce que lit le retour : le flux vidéo MXL de la source.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ReturnSrc {
+    pub video: Option<String>,
+    pub kbps: u32,
+    pub height: u32,
+}
+
+async fn rtp_socket() -> Option<(tokio::net::UdpSocket, u16)> {
+    let s = tokio::net::UdpSocket::bind("127.0.0.1:0").await.ok()?;
+    let p = s.local_addr().ok()?.port();
+    Some((s, p))
+}
+
+impl Return {
+    pub async fn start(
+        n: u8,
+        guest: &str,
+        peer: Arc<Peer>,
+        src: ReturnSrc,
+        mxl: Option<Arc<strata_mxl::Mxl>>,
+    ) -> Result<Return, String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        // Le son : float32 → Opus → RTP → la piste.
+        let (asock, aport) = rtp_socket().await.ok_or("no local socket")?;
+        let a = args(&[
+            "-f",
+            "f32le",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-i",
+            "pipe:0",
+            "-c:a",
+            "libopus",
+            "-application",
+            "lowdelay",
+            "-frame_duration",
+            "20",
+            "-b:a",
+            "96k",
+            "-vbr",
+            "off",
+            "-flush_packets",
+            "1",
+            "-f",
+            "rtp",
+        ]);
+        let mut a = a;
+        a.push(format!("rtp://127.0.0.1:{aport}?pkt_size=1200"));
+        let mut aproc = Proc::spawn(&format!("Call {n} · retour son"), &a, true, false)
+            .map_err(|e| format!("ffmpeg: {e}"))?;
+        let mut stdin = aproc.stdin().ok_or("ffmpeg stdin")?;
+        let (tx, rx) = sync_channel::<Vec<f32>>(50);
+        {
+            let stop = stop.clone();
+            std::thread::Builder::new()
+                .name(format!("call{n}-ret-audio"))
+                .spawn(move || {
+                    let _keep = aproc;
+                    let mut bytes = Vec::with_capacity(480 * 8);
+                    while let Ok(pcm) =
+                        rx.recv_timeout(Duration::from_millis(200))
+                            .or_else(|e| match e {
+                                std::sync::mpsc::RecvTimeoutError::Timeout => Ok(vec![0.0; 960]),
+                                d => Err(d),
+                            })
+                    {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        bytes.clear();
+                        bytes.extend(pcm.iter().flat_map(|x| x.to_le_bytes()));
+                        if stdin.write_all(&bytes).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        tokio::spawn(crate::rtc::pump(
+            asock,
+            peer.audio_out.clone(),
+            stop.clone(),
+        ));
+        // L'image : lue dans MXL, codée quand elle arrive (le codeur suit sa taille).
+        let thumb = Arc::new(Mutex::new(None));
+        let live = Arc::new(AtomicU64::new(0));
+        if let (Some(video), Some(mxl)) = (src.video.clone(), mxl) {
+            let (vsock, vport) = rtp_socket().await.ok_or("no local socket")?;
+            tokio::spawn(crate::rtc::pump(
+                vsock,
+                peer.video_out.clone(),
+                stop.clone(),
+            ));
+            let (stop, thumb, live) = (stop.clone(), thumb.clone(), live.clone());
+            let id = crate::engine::flow_uuid(&video);
+            std::thread::Builder::new()
+                .name(format!("call{n}-ret-video"))
+                .spawn(move || {
+                    let Some(id) = id else { return };
+                    return_video(n, &mxl, id, vport, src, &stop, &thumb, &live);
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        tracing::info!("channel {n}: return to {guest}");
+        Ok(Return {
+            guest: guest.to_string(),
+            audio: tx,
+            thumb,
+            live,
+            stop,
+        })
+    }
+}
+
+impl Drop for Return {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn return_video(
+    n: u8,
+    mxl: &strata_mxl::Mxl,
+    id: strata_mxl::Uuid,
+    port: u16,
+    src: ReturnSrc,
+    stop: &AtomicBool,
+    thumb: &Mutex<Option<Vec<u8>>>,
+    live: &AtomicU64,
+) {
+    let mut follow = strata_mxl::Follow::new(id);
+    let mut v210 = Vec::new();
+    let mut uyvy = Vec::new();
+    let mut enc: Option<(Proc, ChildStdin, (usize, usize))> = None;
+    let mut last_thumb = Instant::now() - Duration::from_secs(1);
+    let period = Duration::from_millis(40);
+    let mut next = Instant::now();
+    while !stop.load(Ordering::Relaxed) {
+        next += period;
+        let now = Instant::now();
+        if next > now {
+            std::thread::sleep(next - now);
+        } else {
+            next = now;
+        }
+        let Some(r) = follow.reader(mxl) else {
+            enc = None;
+            continue;
+        };
+        let (w, h) = (r.video.width as usize, r.video.height as usize);
+        if !r.latest_into(Duration::from_secs(1), &mut v210) {
+            continue;
+        }
+        let stride = strata_mxl::v210_stride(w as u32);
+        uyvy.resize(w * h * 2, 0);
+        for y in 0..h {
+            strata_mxl::v210_to_uyvy(
+                &v210[y * stride..(y + 1) * stride],
+                &mut uyvy[y * w * 2..(y + 1) * w * 2],
+                w,
+            );
+        }
+        if last_thumb.elapsed() >= Duration::from_millis(500) {
+            last_thumb = Instant::now();
+            *thumb.lock().unwrap() = image::thumb_jpeg(&uyvy, w, h);
+        }
+        if enc.as_ref().is_some_and(|e| e.2 != (w, h)) {
+            enc = None;
+        }
+        if enc.is_none() {
+            let oh = src.height.max(360) as usize & !1;
+            let k = src.kbps.max(300);
+            let mut a = args(&["-f", "rawvideo", "-pix_fmt", "uyvy422", "-s"]);
+            a.push(format!("{w}x{h}"));
+            a.extend(args(&["-r", "25", "-i", "pipe:0", "-vf"]));
+            a.push(format!("scale=-2:{oh},format=yuv420p"));
+            a.extend(args(&[
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-tune",
+                "zerolatency",
+                "-profile:v",
+                "baseline",
+                "-level",
+                "3.1",
+                "-g",
+                "50",
+                "-keyint_min",
+                "25",
+                "-x264-params",
+                "repeat-headers=1",
+                "-b:v",
+            ]));
+            a.push(format!("{k}k"));
+            a.extend([
+                "-maxrate".into(),
+                format!("{k}k"),
+                "-bufsize".into(),
+                format!("{}k", k / 2),
+            ]);
+            a.extend(args(&["-flush_packets", "1", "-f", "rtp"]));
+            a.push(format!("rtp://127.0.0.1:{port}?pkt_size=1200"));
+            match Proc::spawn(&format!("Call {n} · retour image"), &a, true, false) {
+                Ok(mut p) => match p.stdin() {
+                    Some(i) => enc = Some((p, i, (w, h))),
+                    None => continue,
+                },
+                Err(e) => {
+                    tracing::warn!("WARN ffmpeg: {e}");
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+            }
+        }
+        if let Some((_, stdin, _)) = enc.as_mut() {
+            if stdin.write_all(&uyvy).is_err() {
+                enc = None;
+            } else {
+                live.store(crate::model::now_ms(), Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// L'enregistrement d'un entretien Off : les deux navigateurs (image et son), mixés (côte à côte,
+/// H.264 + AAC en MP4) ou en pistes séparées (VP8 + Opus tels quels, en WebM).
+pub struct Recorder {
+    pub file: PathBuf,
+    pub mixed: bool,
+    pub started: u64,
+    proc: Option<Proc>,
+    peers: Vec<(Arc<Peer>, u16, u16)>,
+}
+
+impl Recorder {
+    pub fn start(
+        dir: &Path,
+        tmp: &Path,
+        name: &str,
+        mixed: bool,
+        guest: Arc<Peer>,
+        journalist: Arc<Peer>,
+    ) -> Result<Recorder, String> {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let ports: Vec<u16> = (0..4).map(|_| local_ports()).collect();
+        if ports.contains(&0) {
+            return Err("no free local port".into());
+        }
+        let sdpf = tmp.join(format!("rec-{}.sdp", crate::model::short_id()));
+        std::fs::write(
+            &sdpf,
+            sdp(&[
+                (ports[0], "video/VP8"),
+                (ports[1], "audio"),
+                (ports[2], "video/VP8"),
+                (ports[3], "audio"),
+            ]),
+        )
+        .map_err(|e| e.to_string())?;
+        let file = dir.join(format!("{name}.{}", if mixed { "mp4" } else { "webm" }));
+        let mut a = args(&RTP_IN);
+        a.extend(["-i".into(), sdpf.display().to_string()]);
+        if mixed {
+            a.extend(args(&[
+                "-filter_complex",
+                "[0:v:0]scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2,fps=25[g];\
+                 [0:v:1]scale=960:540:force_original_aspect_ratio=decrease,pad=960:540:(ow-iw)/2:(oh-ih)/2,fps=25[j];\
+                 [g][j]hstack=inputs=2[v];[0:a:0][0:a:1]amix=inputs=2:normalize=0[a]",
+                "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+            ]));
+        } else {
+            a.extend(args(&["-map", "0", "-c", "copy"]));
+        }
+        a.extend(["-y".into(), file.display().to_string()]);
+        let proc = Proc::spawn("Call · enregistrement Off", &a, false, false)
+            .map_err(|e| format!("ffmpeg: {e}"))?;
+        let mut peers = Vec::new();
+        for (p, v, au) in [
+            (guest, ports[0], ports[1]),
+            (journalist, ports[2], ports[3]),
+        ] {
+            {
+                let mut s = p.sinks.lock().unwrap();
+                s.video.push(SocketAddr::from(([127, 0, 0, 1], v)));
+                s.audio.push(SocketAddr::from(([127, 0, 0, 1], au)));
+            }
+            p.key_frame();
+            peers.push((p, v, au));
+        }
+        Ok(Recorder {
+            file,
+            mixed,
+            started: crate::model::now_ms(),
+            proc: Some(proc),
+            peers,
+        })
+    }
+
+    /// Fin : ffmpeg ferme le fichier (bloquant, quelques secondes au plus).
+    pub fn stop(mut self) -> PathBuf {
+        self.unhook();
+        if let Some(p) = self.proc.take() {
+            p.finish(Duration::from_secs(8));
+        }
+        self.file.clone()
+    }
+
+    fn unhook(&mut self) {
+        for (p, v, a) in &self.peers {
+            let mut s = p.sinks.lock().unwrap();
+            s.video.retain(|x| x.port() != *v);
+            s.audio.retain(|x| x.port() != *a);
+        }
+        self.peers.clear();
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.unhook();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sdp_and_filters() {
+        let s = sdp(&[(47000, "video/H264"), (47002, "audio")]);
+        assert!(
+            s.contains("m=video 47000 RTP/AVP 96")
+                && s.contains("H264/90000")
+                && s.contains("opus/48000/2")
+        );
+        assert!(sdp(&[(1, "video/VP8")]).contains("VP8/90000"));
+        assert!(frame_filter(Fmt::Wide).contains("pad=1920:1080"));
+        assert!(frame_filter(Fmt::Tall).contains("boxblur"));
+        let p = local_ports();
+        assert!(p >= 47000 && p.is_multiple_of(2));
+    }
+
+    #[test]
+    fn feed_pulls_silence_when_empty() {
+        let f = Feed::new();
+        let mut out = Vec::new();
+        f.ring.lock().unwrap().extend([0.5f32; 6]);
+        f.pull(4, &mut out);
+        assert_eq!(out, [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.0, 0.0]);
+        f.ring.lock().unwrap().extend(vec![0.1f32; RING_MAX + 10]);
+        f.pull(480, &mut out);
+        assert_eq!(out.len(), 960);
+        assert!(f.ring.lock().unwrap().len() < RATE * 2 / 10);
+    }
+}

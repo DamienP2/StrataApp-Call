@@ -1,0 +1,60 @@
+id = "call"
+name = "Strata Call"
+version = "0.1.0"
+icon = "phone"
+port = 8107
+access = "/strata/access"
+settings = "/strata/settings"
+
+[requires]
+core = ">=0.5.104, <1"
+
+[run]
+command = "bin/strata-call"
+
+[mos]
+kind = "guest"
+objects = "/strata/mos/objects"
+channels = "/strata/mos/channels"
+create = "/strata/mos/create"
+
+[outputs]
+name = "Sorties des canaux"
+
+[sends]
+name = "Envois des enregistrements"
+
+[[storage]]
+id = "recordings"
+name = "Enregistrements"
+description = "Les entretiens Off enregistrés."
+local = true
+
+[[rights]]
+id = "call.access"
+group = "Call"
+name = "Accès"
+default = true
+
+[[rights]]
+id = "call.channels"
+group = "Call"
+name = "Placer et raccrocher les invités, piloter leur équipement"
+default = true
+
+[[rights]]
+id = "call.invite"
+group = "Call"
+name = "Inviter"
+default = true
+
+[[rights]]
+id = "call.talk"
+group = "Call"
+name = "Parler aux invités"
+default = true
+
+[[rights]]
+id = "call.off"
+group = "Call"
+name = "Off et enregistrer"
