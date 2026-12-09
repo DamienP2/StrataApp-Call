@@ -32,10 +32,11 @@ fn opt(value: impl ToString, label: impl ToString) -> Value {
 }
 
 /// Une option pour chaque valeur choisie qui n'est plus proposée (gardée telle quelle).
-fn keep(mut opts: Vec<Value>, used: impl Iterator<Item = String>) -> Vec<Value> {
+fn keep(mut opts: Vec<Value>, used: impl Iterator<Item = String>, fr: bool) -> Vec<Value> {
     for u in used {
         if !u.is_empty() && !opts.iter().any(|o| o["value"] == u.as_str()) {
-            opts.push(opt(&u, &u));
+            let l = if fr { "absente" } else { "missing" };
+            opts.push(opt(&u, format!("{u} ({l})")));
         }
     }
     opts
@@ -50,6 +51,8 @@ struct Choices {
     flows_in: Vec<(String, String)>,
     flows_out: Vec<(String, String)>,
     sends: Vec<(String, String)>,
+    /// Ce que le Core n'a pas pu dire (les sources, les destinations, les flux) : quoi, pourquoi.
+    errors: Vec<(&'static str, String)>,
 }
 
 fn choices(app: &App) -> Choices {
@@ -57,9 +60,9 @@ fn choices(app: &App) -> Choices {
     if app.demo.is_some() {
         return c;
     }
-    c.dests = app
-        .core
-        .destinations()
+    let (dests, err) = app.core.destinations_checked();
+    c.errors.extend(err.map(|e| ("destinations", e)));
+    c.dests = dests
         .iter()
         .filter_map(|d| {
             Some((
@@ -68,7 +71,8 @@ fn choices(app: &App) -> Choices {
             ))
         })
         .collect();
-    let sources = app.core.sources();
+    let (sources, err) = app.core.sources_checked();
+    c.errors.extend(err.map(|e| ("sources", e)));
     for s in &sources {
         let label = if s.label.is_empty() {
             s.key.clone()
@@ -86,6 +90,9 @@ fn choices(app: &App) -> Choices {
             };
             c.sounds.push((a.clone(), l));
         }
+    }
+    if let Err(e) = app.core.shared() {
+        c.errors.push(("flux son", e));
     }
     for f in app.core.audio_flows() {
         let l = format!("{} ({} c.)", f.label, f.channels);
@@ -162,30 +169,22 @@ fn doc(app: &App, fr: bool) -> Value {
     let none = || opt("", "—");
     let mut dests = vec![auto];
     dests.extend(c.dests.iter().map(|(v, l)| opt(v, l)));
-    let dests = keep(dests, s.channels.iter().map(|x| x.output.clone()));
+    let dests = keep(dests, s.channels.iter().map(|x| x.output.clone()), fr);
     let mut videos = vec![none()];
     videos.extend(c.videos.iter().map(|(v, l)| opt(v, l)));
-    let videos = keep(videos, s.channels.iter().map(|x| x.ret_video.clone()));
-    let mut sounds = vec![opt(
-        "",
-        w(
-            "Built in (the video's sound)",
-            "Intégré (le son de la vidéo)",
-        ),
-    )];
+    let videos = keep(videos, s.channels.iter().map(|x| x.ret_video.clone()), fr);
+    let mut sounds = vec![opt("", w("Built in", "Intégré"))];
     sounds.extend(c.sounds.iter().map(|(v, l)| opt(v, l)));
-    let sounds = keep(sounds, s.channels.iter().map(|x| x.ret_audio.clone()));
+    let sounds = keep(sounds, s.channels.iter().map(|x| x.ret_audio.clone()), fr);
     let mut rx = vec![none()];
     rx.extend(c.flows_in.iter().map(|(v, l)| opt(v, l)));
-    let rx = keep(rx, s.channels.iter().map(|x| x.mx_rx.clone()));
+    let rx = keep(rx, s.channels.iter().map(|x| x.mx_rx.clone()), fr);
     let mut tx = vec![none()];
     tx.extend(c.flows_out.iter().map(|(v, l)| opt(v, l)));
-    let tx = keep(tx, s.channels.iter().map(|x| x.mx_tx.clone()));
+    let tx = keep(tx, s.channels.iter().map(|x| x.mx_tx.clone()), fr);
     let mut sends = vec![none()];
     sends.extend(c.sends.iter().map(|(v, l)| opt(v, l)));
-    let sends = keep(sends, std::iter::once(s.send_server.clone()));
-    let col = |key: &str, ty: &str, label: &str| json!({ "key": key, "type": ty, "label": label });
-    let sel = |key: &str, label: &str, options: &Vec<Value>| json!({ "key": key, "type": "select", "label": label, "options": options });
+    let sends = keep(sends, std::iter::once(s.send_server.clone()), fr);
     let secret = |v: &str| {
         if v.is_empty() {
             ""
@@ -193,58 +192,73 @@ fn doc(app: &App, fr: bool) -> Value {
             "••••••"
         }
     };
-    json!({ "sections": [
-        {
-            "id": "canaux", "name": w("Channels", "Canaux"), "icon": "cast",
-            "cards": [
-                {
-                    "title": w("Outputs and returns", "Sorties et retours"), "icon": "cast",
-                    "fields": [{
-                        "key": "channels", "type": "list", "label": "",
-                        "columns": [
-                            json!({ "key": "n", "type": "text", "label": w("Channel", "Canal"), "width": 70 }),
-                            sel("output", w("Output", "Sortie"), &dests),
-                            sel("retVideo", w("Return video", "Retour vidéo"), &videos),
-                            sel("retAudio", w("Return sound", "Retour son"), &sounds),
-                            col("tsl", "number", w("TSL index", "Index TSL")),
-                        ],
-                        "value": s.channels.iter().enumerate().map(|(i, x)| json!({
-                            "n": format!("Call {}", i + 1), "output": x.output, "retVideo": x.ret_video, "retAudio": x.ret_audio, "tsl": x.tsl,
-                        })).collect::<Vec<_>>(),
-                    }],
-                },
-                {
-                    "title": w("Intercom matrix ports", "Ports de la matrice d'ordres"), "icon": "radio",
-                    "fields": [{
-                        "key": "matrix", "type": "list", "label": "",
-                        "columns": [
-                            json!({ "key": "n", "type": "text", "label": w("Channel", "Canal"), "width": 70 }),
-                            sel("mxRx", w("Matrix → guest", "Matrice → invité"), &rx),
-                            col("mxRxCh", "number", w("Ch.", "Voie")),
-                            sel("mxTx", w("Guest → matrix", "Invité → matrice"), &tx),
-                            col("mxTxCh", "number", w("Ch.", "Voie")),
-                        ],
-                        "value": s.channels.iter().enumerate().map(|(i, x)| json!({
-                            "n": format!("Call {}", i + 1), "mxRx": x.mx_rx, "mxRxCh": x.mx_rx_ch, "mxTx": x.mx_tx, "mxTxCh": x.mx_tx_ch,
-                        })).collect::<Vec<_>>(),
-                    }],
-                },
-            ],
-        },
-        {
-            "id": "intercom", "name": "Intercom", "icon": "radio",
-            "cards": [{
-                "title": "Intercom", "icon": "radio",
+    // Ce que le Core n'a pas pu dire : montré en tête des canaux, jamais avalé.
+    let problem = c.errors.first().map(|(_, e)| {
+        let what: Vec<&str> = c.errors.iter().map(|x| x.0).collect();
+        // « Core /api/sources: 403 … » : la cause seule, sans le chemin.
+        let why = e.split_once(": ").map_or(e.as_str(), |x| x.1);
+        format!(
+            "{} ({}) : {why}",
+            w("The Core did not answer", "Le Core n'a pas répondu"),
+            what.join(", ")
+        )
+    });
+    // Un canal = une carte, toujours quatre (pas de lignes à ajouter ou retirer).
+    let channel_cards: Vec<Value> = s
+        .channels
+        .iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let n = i + 1;
+            json!({
+                "title": format!("Call {n}"), "icon": "cast",
                 "fields": [
-                    { "key": "intercom", "type": "select", "label": w("Mode", "Mode"), "value": s.intercom,
-                      "hint": w("Matrix: each channel's ports go to the intercom matrix. Built in: Talk and Listen in Call.",
-                                "Matrice : les ports de chaque canal vont à la matrice d'ordres. Intégré : Parler et Écouter dans Call."),
-                      "options": [opt("matrix", w("Matrix", "Matrice")), opt("builtin", w("Built in", "Intégré"))] },
-                    { "key": "talkThreshold", "type": "number", "label": w("“The control room is talking” threshold", "Seuil « La régie vous parle »"),
-                      "value": s.talk_threshold, "min": -70, "max": -10, "step": 1, "unit": "dBFS" },
+                    sel_value(&format!("ch{n}Output"), w("Output", "Sortie"), &dests, &x.output),
+                    { "key": format!("ch{n}Tsl"), "type": "number", "label": w("TSL index (0: none)", "Index TSL (0 : aucun)"), "value": x.tsl, "min": 0, "max": 65535, "step": 1 },
+                    sel_value(&format!("ch{n}RetVideo"), w("Return video", "Retour vidéo"), &videos, &x.ret_video),
+                    sel_value(&format!("ch{n}RetAudio"), w("Return sound", "Retour son"), &sounds, &x.ret_audio),
                 ],
-            }],
-        },
+            })
+        })
+        .collect();
+    let matrix_cards: Vec<Value> = s
+        .channels
+        .iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let n = i + 1;
+            json!({
+                "title": format!("Call {n}"), "icon": "radio",
+                "fields": [
+                    sel_value(&format!("ch{n}MxRx"), w("Matrix → guest", "Matrice → invité"), &rx, &x.mx_rx),
+                    { "key": format!("ch{n}MxRxCh"), "type": "number", "label": w("Channel", "Voie"), "value": x.mx_rx_ch, "min": 1, "max": 64, "step": 1 },
+                    sel_value(&format!("ch{n}MxTx"), w("Guest → matrix", "Invité → matrice"), &tx, &x.mx_tx),
+                    { "key": format!("ch{n}MxTxCh"), "type": "number", "label": w("Channel", "Voie"), "value": x.mx_tx_ch, "min": 1, "max": 64, "step": 1 },
+                ],
+            })
+        })
+        .collect();
+    let mut canaux = json!({ "id": "canaux", "name": w("Channels", "Canaux"), "icon": "cast", "cards": channel_cards });
+    if let Some(p) = &problem {
+        canaux["description"] = json!(p);
+    }
+    let mut intercom_cards = vec![json!({
+        "title": "Intercom", "icon": "radio",
+        "fields": [
+            { "key": "intercom", "type": "select", "label": w("Mode", "Mode"), "value": s.intercom,
+              "hint": w("Matrix: each channel's ports go to the intercom matrix. Built in: Talk and Listen in Call.",
+                        "Matrice : les ports de chaque canal vont à la matrice d'ordres. Intégré : Parler et Écouter dans Call."),
+              "options": [opt("matrix", w("Matrix", "Matrice")), opt("builtin", w("Built in", "Intégré"))] },
+            { "key": "talkThreshold", "type": "number", "label": w("“The control room is talking” threshold", "Seuil « La régie vous parle »"),
+              "value": s.talk_threshold, "min": -70, "max": -10, "step": 1, "unit": "dBFS" },
+        ],
+    })];
+    if !s.builtin() {
+        intercom_cards.extend(matrix_cards);
+    }
+    json!({ "sections": [
+        canaux,
+        { "id": "intercom", "name": "Intercom", "icon": "radio", "cards": intercom_cards },
         {
             "id": "reseau", "name": w("Guests' network", "Réseau des invités"), "icon": "activity",
             "cards": [
@@ -379,6 +393,14 @@ fn err(fr: bool, en: &str, f: &str) -> (StatusCode, Json<Value>) {
     )
 }
 
+/// Un réglage d'un canal : `ch2RetVideo` → (2, "RetVideo").
+fn per_channel(key: &str) -> Option<(usize, &str)> {
+    let rest = key.strip_prefix("ch")?;
+    let d = rest.find(|c: char| !c.is_ascii_digit())?;
+    let n: usize = rest[..d].parse().ok()?;
+    (1..=CHANNELS).contains(&n).then_some((n, &rest[d..]))
+}
+
 /// Les valeurs changées appliquées aux réglages.
 fn apply(
     s: &mut Settings,
@@ -417,6 +439,21 @@ fn apply(
                         c.mx_tx = text(&r["mxTx"]);
                         c.mx_tx_ch = num(&r["mxTxCh"]).unwrap_or(1.0).max(1.0) as u32;
                     }
+                }
+            }
+            k if per_channel(k).is_some() => {
+                let (n, field) = per_channel(k).unwrap_or_default();
+                let c = &mut s.channels[n - 1];
+                match field {
+                    "Output" => c.output = text(v),
+                    "RetVideo" => c.ret_video = text(v),
+                    "RetAudio" => c.ret_audio = text(v),
+                    "Tsl" => c.tsl = num(v).unwrap_or(0.0).max(0.0) as u32,
+                    "MxRx" => c.mx_rx = text(v),
+                    "MxRxCh" => c.mx_rx_ch = num(v).unwrap_or(1.0).max(1.0) as u32,
+                    "MxTx" => c.mx_tx = text(v),
+                    "MxTxCh" => c.mx_tx_ch = num(v).unwrap_or(1.0).max(1.0) as u32,
+                    _ => {}
                 }
             }
             "intercom" => s.intercom = text(v),
@@ -536,6 +573,12 @@ mod tests {
         assert_eq!(s.smtp_pass, "s3cret");
         assert_eq!(s.public_url, "https://call.exemple.fr");
         assert_eq!(s.rate(), (50, 1));
+        let v = json!({ "ch2RetVideo": "pattern/mire1", "ch2RetAudio": "2110/son", "ch4Tsl": 7, "ch3MxTxCh": "3", "ch9Output": "x" });
+        apply(&mut s, v.as_object().unwrap(), true).unwrap();
+        assert_eq!(s.channels[1].ret_video, "pattern/mire1");
+        assert_eq!(s.channels[1].ret_audio, "2110/son");
+        assert_eq!((s.channels[3].tsl, s.channels[2].mx_tx_ch), (7, 3));
+        assert_eq!(per_channel("ch12x"), None);
         let bad = json!({ "publicUrl": "call.exemple.fr" });
         assert!(apply(&mut s, bad.as_object().unwrap(), true).is_err());
         let bad = json!({ "publicBind": "dmz" });

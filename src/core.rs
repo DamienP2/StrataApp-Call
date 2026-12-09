@@ -41,6 +41,14 @@ struct Cache {
     dests: Cached,
 }
 
+/// La dernière liste lue sans erreur : gardée quand le Core ne répond plus (les retours en cours
+/// ne s'arrêtent pas pour un appel manqué), avec l'erreur pour la montrer.
+#[derive(Default)]
+struct Last {
+    sources: Vec<Source>,
+    dests: Vec<Value>,
+}
+
 const APP_HEADER: &str = "X-Strata-App";
 
 pub fn app_id() -> &'static str {
@@ -52,6 +60,7 @@ pub struct Core {
     base: String,
     agent: ureq::Agent,
     cache: Mutex<Cache>,
+    last: Mutex<Last>,
 }
 
 impl Core {
@@ -65,6 +74,7 @@ impl Core {
             base: base.trim_end_matches('/').to_string(),
             agent,
             cache: Mutex::new(Cache::default()),
+            last: Mutex::new(Last::default()),
         }
     }
 
@@ -77,7 +87,16 @@ impl Core {
             .call()
             .map_err(|e| format!("Core {path}: {e}"))?;
         if !res.status().is_success() {
-            return Err(format!("Core {path}: {}", res.status()));
+            let why = res.body_mut().read_json::<Value>().ok().and_then(|v| {
+                v["error"]
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| v.as_str().map(str::to_string))
+            });
+            return Err(match why {
+                Some(w) => format!("Core {path}: {} ({w})", res.status()),
+                None => format!("Core {path}: {}", res.status()),
+            });
         }
         res.body_mut()
             .with_config()
@@ -179,14 +198,25 @@ impl Core {
 
     /// Les sources du serveur, sans ce que Call écrit lui-même.
     pub fn sources(&self) -> Vec<Source> {
-        let Ok(v) = self.cached(|c| &mut c.sources, "/api/sources", Duration::from_secs(3)) else {
-            return Vec::new();
-        };
-        let ours = format!("{}/", app_id());
-        let list: Vec<Source> = serde_json::from_value(v["sources"].clone()).unwrap_or_default();
-        list.into_iter()
-            .filter(|s| s.way != "out" && !s.video.as_deref().unwrap_or("").starts_with(&ours))
-            .collect()
+        self.sources_checked().0
+    }
+
+    /// Les sources, et l'erreur s'il n'a pas pu les lire (la dernière liste lue reste alors).
+    pub fn sources_checked(&self) -> (Vec<Source>, Option<String>) {
+        let read = self
+            .cached(|c| &mut c.sources, "/api/sources", Duration::from_secs(3))
+            .and_then(|v| {
+                serde_json::from_value::<Vec<Source>>(v["sources"].clone())
+                    .map_err(|e| format!("Core /api/sources: {e}"))
+            });
+        let mut last = self.last.lock().unwrap();
+        match read {
+            Ok(list) => {
+                last.sources = list.into_iter().filter(|s| !own(s)).collect();
+                (last.sources.clone(), None)
+            }
+            Err(e) => (last.sources.clone(), Some(e)),
+        }
     }
 
     pub fn runtime(&self) -> Result<Arc<Value>, String> {
@@ -196,10 +226,21 @@ impl Core {
 
     /// Les destinations que Call peut utiliser.
     pub fn destinations(&self) -> Vec<Value> {
+        self.destinations_checked().0
+    }
+
+    /// Les destinations, et l'erreur s'il n'a pas pu les lire.
+    pub fn destinations_checked(&self) -> (Vec<Value>, Option<String>) {
         let path = format!("/api/apps/{}/destinations", app_id());
-        self.cached(|c| &mut c.dests, &path, Duration::from_secs(2))
-            .map(|v| v["destinations"].as_array().cloned().unwrap_or_default())
-            .unwrap_or_default()
+        let read = self.cached(|c| &mut c.dests, &path, Duration::from_secs(2));
+        let mut last = self.last.lock().unwrap();
+        match read {
+            Ok(v) => {
+                last.dests = v["destinations"].as_array().cloned().unwrap_or_default();
+                (last.dests.clone(), None)
+            }
+            Err(e) => (last.dests.clone(), Some(e)),
+        }
     }
 
     pub fn start_destination(&self, dest: &str, flow: &str) -> Result<(), String> {
@@ -241,6 +282,28 @@ impl Core {
     pub fn send_state(&self, id: &str) -> Result<Value, String> {
         self.get(&format!("/api/apps/{}/sends/{}", app_id(), segment(id)))
     }
+}
+
+/// Une source faite des flux de Call lui-même (ses canaux) : jamais un retour.
+fn own(s: &Source) -> bool {
+    let ours = format!("{}/", app_id());
+    let mine: Vec<String> = (1..=crate::model::CHANNELS as u8)
+        .flat_map(|n| {
+            let v = crate::engine::channel_flow(n);
+            let a = format!("{v}/audio");
+            [
+                strata_mxl::flow_id(&v).to_string(),
+                strata_mxl::flow_id(&a).to_string(),
+            ]
+        })
+        .collect();
+    let is_mine = |name: &str| {
+        name.starts_with(&ours)
+            || name
+                .strip_prefix("uuid:")
+                .is_some_and(|u| mine.iter().any(|m| m.eq_ignore_ascii_case(u)))
+    };
+    s.way == "out" || s.video.as_deref().is_some_and(is_mine) || s.audio.iter().any(|a| is_mine(a))
 }
 
 /// Les flux son de `/api/hardware/shared`.
@@ -320,5 +383,34 @@ mod tests {
         assert_eq!(destination_for(&d, "ndi:x", 2).as_deref(), Some("ndi:x"));
         assert_eq!(destination_for(&d, "", 3), None);
         assert_eq!(segment("2110:a/b"), "2110%3Aa%2Fb");
+    }
+
+    #[test]
+    fn own_flows_are_not_returns() {
+        let src = |video: Option<String>, audio: Vec<String>, way: &str| Source {
+            key: "k".into(),
+            way: way.into(),
+            video,
+            audio,
+            ..Source::default()
+        };
+        let v3 = format!("uuid:{}", strata_mxl::flow_id("call/3"));
+        let a1 = format!(
+            "uuid:{}",
+            strata_mxl::flow_id("call/1/audio")
+                .to_string()
+                .to_uppercase()
+        );
+        assert!(own(&src(Some(v3), vec![a1.clone()], "app")));
+        assert!(own(&src(None, vec![a1], "app")));
+        assert!(own(&src(Some("call/2".into()), vec![], "app")));
+        assert!(own(&src(Some("2110/pgm".into()), vec![], "out")));
+        assert!(!own(&src(
+            Some("pattern/mire1".into()),
+            vec!["pattern/mire1/audio".into()],
+            "in"
+        )));
+        let other = format!("uuid:{}", strata_mxl::flow_id("graphics/pgm"));
+        assert!(!own(&src(Some(other), vec![], "app")));
     }
 }

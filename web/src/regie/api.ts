@@ -22,7 +22,12 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
     throw new ApiError(0, 'Le serveur ne répond pas');
   }
   if (res.status === 401) location.reload();
-  if (!res.ok) throw new ApiError(res.status, (await res.text()) || res.statusText);
+  if (!res.ok) {
+    const t = (await res.text()).trim();
+    // Une page d'erreur (du Core qui relaie) n'est pas un message.
+    const msg = t && !t.startsWith('<') ? t : res.status >= 502 ? 'Call ne répond pas' : `Erreur ${res.status}`;
+    throw new ApiError(res.status, msg);
+  }
   const text = await res.text();
   return (text ? JSON.parse(text) : undefined) as T;
 }

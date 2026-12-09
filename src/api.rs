@@ -52,20 +52,30 @@ fn bad(s: &str) -> (StatusCode, String) {
 
 fn forbid(u: &User, right: &str) -> ApiResult<()> {
     if can(u, right) {
-        Ok(())
-    } else {
-        Err((StatusCode::FORBIDDEN, "forbidden".into()))
+        return Ok(());
     }
+    let what = match right {
+        "call.access" => "Accès",
+        "call.channels" => "Placer et raccrocher les invités",
+        "call.invite" => "Inviter",
+        "call.talk" => "Parler aux invités",
+        "call.off" => "Off et enregistrer",
+        r => r,
+    };
+    Err((
+        StatusCode::FORBIDDEN,
+        format!("Droit manquant : {what} (Réglages › Call › Droits)"),
+    ))
 }
 
 /// L'état complet que voit la régie.
 pub fn snapshot(app: &App) -> Value {
     let s = app.settings();
     let b = app.hub.board.lock().unwrap().clone();
-    let sources = if app.demo.is_some() {
-        Vec::new()
+    let (sources, sources_err) = if app.demo.is_some() {
+        (Vec::new(), None)
     } else {
-        app.core.sources()
+        app.core.sources_checked()
     };
     let flows = if app.demo.is_some() {
         Vec::new()
@@ -126,6 +136,7 @@ pub fn snapshot(app: &App) -> Value {
                 "awaited": b.awaited(n).map(|g| g.name.clone()),
                 "live": app.demo.is_some() || app.media.feed(n).and_then(|f| f.frame.lock().unwrap().as_ref().map(|x| x.0.elapsed().as_secs() < 2)).unwrap_or(false),
                 "retLive": app.demo.is_some() || app.media.return_live(n),
+                "issues": b.on(n).map(|g| issues(app, n, g, &sources, sources_err.as_deref())).unwrap_or_default(),
             })
         })
         .collect();
@@ -184,6 +195,71 @@ pub fn snapshot(app: &App) -> Value {
     })
 }
 
+/// Ce qui ne marche pas sur un canal occupé, en clair et dans l'ordre du trajet : la liaison
+/// avec l'invité, son image, le retour, la sortie.
+fn issues(
+    app: &App,
+    n: u8,
+    g: &model::Guest,
+    sources: &[crate::core::Source],
+    sources_err: Option<&str>,
+) -> Vec<String> {
+    if app.demo.is_some() {
+        return Vec::new();
+    }
+    let s = app.settings();
+    let st = app.media.status(n);
+    let secs = |t: Option<std::time::Instant>| t.map_or(0, |t| t.elapsed().as_secs());
+    let mut out = Vec::new();
+    let mxl = app.mxl();
+    if !g.linked {
+        if now_ms().saturating_sub(g.since) > 15_000 {
+            out.push(format!(
+                "Pas de liaison média avec l'invité (UDP {}–{}, relais {})",
+                s.udp_min, s.udp_max, s.turn_port
+            ));
+        } else {
+            out.push("Liaison média en cours…".into());
+        }
+    } else if let Some(e) = &st.error {
+        out.push(format!("Réception impossible : {e}"));
+    } else if g.cam && !st.decoded && secs(st.since) >= 5 {
+        let got = app
+            .media
+            .peer(&g.id)
+            .map_or(0, |p| p.got[0].load(std::sync::atomic::Ordering::Relaxed));
+        out.push(match (&st.decoder, got) {
+            (Some(e), _) => format!("Image de l'invité non décodée : {e}"),
+            (None, 0) => "Aucune image reçue de l'invité".into(),
+            (None, _) => "Image de l'invité non décodée".into(),
+        });
+    }
+    let cfg = s.channel(n);
+    if !cfg.ret_video.is_empty() && g.linked {
+        let found = sources.iter().find(|x| x.key == cfg.ret_video);
+        if let Some(e) = &st.ret_error {
+            out.push(format!("Retour : {e}"));
+        } else if let (None, Some(e)) = (found, sources_err) {
+            out.push(format!("Retour : sources du Core illisibles ({e})"));
+        } else if found.is_none() {
+            out.push(format!("Retour : source {} absente du Core", cfg.ret_video));
+        } else if found.is_some_and(|x| x.video.is_none()) {
+            out.push("Retour : la source n'a pas d'image".into());
+        } else if mxl.is_none() {
+            out.push("Retour : MXL indisponible".into());
+        } else if secs(st.ret_since) >= 5 && !app.media.return_live(n) {
+            let l = found.map(|x| x.label.clone()).unwrap_or_default();
+            out.push(format!("Retour : pas d'image de « {l} »"));
+        }
+    }
+    if mxl.is_none() {
+        out.push("Sortie : MXL indisponible".into());
+    } else if let Some(p) = crate::outputs::problem(app, n) {
+        out.push(p);
+    }
+    out
+}
+
 async fn state(State(app): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
     forbid(&me, "call.access")?;
     Ok(Json(snapshot(&app)))
@@ -232,7 +308,7 @@ struct ChannelReq {
 
 fn channel_no(n: u8) -> ApiResult<usize> {
     if n == 0 || n as usize > CHANNELS {
-        return Err((StatusCode::NOT_FOUND, "no such channel".into()));
+        return Err((StatusCode::NOT_FOUND, "Ce canal n'existe pas".into()));
     }
     Ok(n as usize - 1)
 }
@@ -362,10 +438,10 @@ async fn equipment(
     forbid(&me, "call.channels")?;
     let eq = {
         let mut b = app.hub.board.lock().unwrap();
-        let g = b
-            .guests
-            .get_mut(&id)
-            .ok_or((StatusCode::NOT_FOUND, "no such guest".into()))?;
+        let g = b.guests.get_mut(&id).ok_or((
+            StatusCode::NOT_FOUND,
+            "Cet invité n'est plus connecté".into(),
+        ))?;
         let mut v = serde_json::to_value(&g.eq).unwrap_or_default();
         if let (Some(o), Some(p)) = (v.as_object_mut(), patch.as_object()) {
             for (k, x) in p {
@@ -405,10 +481,10 @@ async fn device(
     }
     {
         let mut b = app.hub.board.lock().unwrap();
-        let g = b
-            .guests
-            .get_mut(&id)
-            .ok_or((StatusCode::NOT_FOUND, "no such guest".into()))?;
+        let g = b.guests.get_mut(&id).ok_or((
+            StatusCode::NOT_FOUND,
+            "Cet invité n'est plus connecté".into(),
+        ))?;
         if r.on {
             if !g.asking.contains(&r.k) {
                 g.asking.push(r.k.clone());

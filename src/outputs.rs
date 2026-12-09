@@ -13,6 +13,8 @@ use crate::{core::destination_for, engine::channel_flow, model::CHANNELS, App};
 #[derive(Default)]
 pub struct Outputs {
     started: Mutex<BTreeSet<String>>,
+    /// Le dernier refus du Core, par destination.
+    errors: Mutex<BTreeMap<String, String>>,
     wake: (Mutex<bool>, Condvar),
 }
 
@@ -63,8 +65,15 @@ impl Outputs {
                     Ok(()) => {
                         tracing::info!("{flow} sent to the destination {id} of the Core");
                         self.started.lock().unwrap().insert(id.clone());
+                        self.errors.lock().unwrap().remove(id);
                     }
-                    Err(e) => tracing::warn!("WARN destination {id}: {e}"),
+                    Err(e) => {
+                        let mut errs = self.errors.lock().unwrap();
+                        if errs.get(id) != Some(&e) {
+                            tracing::warn!("WARN destination {id}: {e}");
+                            errs.insert(id.clone(), e);
+                        }
+                    }
                 },
             }
         }
@@ -119,4 +128,25 @@ pub fn label(app: &App, n: u8) -> Option<String> {
             .and_then(|d| d["name"].as_str().map(str::to_string))
             .unwrap_or(id),
     )
+}
+
+/// Ce qui empêche la sortie d'un canal, en clair (pour la régie).
+pub fn problem(app: &App, n: u8) -> Option<String> {
+    if app.demo.is_some() {
+        return None;
+    }
+    let (listed, err) = app.core.destinations_checked();
+    if let Some(e) = err {
+        return Some(format!("Sortie : destinations du Core illisibles ({e})"));
+    }
+    let Some(id) = destination_for(&listed, &app.settings().channel(n).output, n) else {
+        return Some(format!(
+            "Sortie : pas de destination « Call {n} » dans le Core"
+        ));
+    };
+    if !listed.iter().any(|d| d["id"] == id.as_str()) {
+        return Some(format!("Sortie : destination {id} absente du Core"));
+    }
+    let e = app.outputs.errors.lock().unwrap().get(&id).cloned()?;
+    Some(format!("Sortie : {e}"))
 }

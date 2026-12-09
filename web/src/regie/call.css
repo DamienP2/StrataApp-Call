@@ -91,6 +91,8 @@ body { background: var(--bg); }
 .cl-camoff svg { width: 26px; height: 26px; }
 .cl-camoff.big svg { width: 40px; height: 40px; }
 .cl-bd { padding: 10px 12px; display: grid; gap: 10px; }
+.cl-issues { display: grid; gap: 4px; font-size: 12px; color: var(--text-2); }
+.cl-issues > div { display: flex; gap: 7px; align-items: baseline; }
 .cl-chk { display: flex; gap: 10px; color: var(--text-3); font-size: 12px; align-items: center; }
 .cl-chk span { display: inline-flex; gap: 4px; align-items: center; }
 .cl-chk svg { width: 14px; height: 14px; }

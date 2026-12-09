@@ -397,6 +397,16 @@ function ChannelCard({
         </button>
       </div>
       <div className="cl-bd">
+        {!!c.issues?.length && (
+          <div className="cl-issues">
+            {c.issues.map((x) => (
+              <div key={x}>
+                <span className="cl-dot warn" />
+                {x}
+              </div>
+            ))}
+          </div>
+        )}
         <Checks g={g} />
         <Meter n={c.n} mute={c.mute} />
         <div className="cl-gain">
@@ -485,14 +495,15 @@ function wrongWay(g: Guest, fmt: Fmt): boolean {
   return g.phone && (fmt === '16:9' ? g.portrait : !g.portrait);
 }
 
-/** L'accès des invités quand l'écouteur public ne tourne pas sur son port. */
+/** L'accès des invités : un avertissement s'il y a un vrai problème, sinon une info discrète. */
 export function AccessWarning({ s }: { s: State }) {
   const w = s.access?.warning;
-  if (!w) return null;
+  const i = s.access?.info;
+  if (!w && !i) return null;
   return (
     <span className="cl-access" title={s.access.base}>
-      <span className="cl-dot warn" />
-      {w}
+      {w && <span className="cl-dot warn" />}
+      {w ?? i}
     </span>
   );
 }

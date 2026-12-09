@@ -21,6 +21,22 @@ struct ChanRt {
     ret_src: ReturnSrc,
     /// Le dernier échec de démarrage (dit une fois).
     error: Option<String>,
+    /// Le dernier échec du retour.
+    ret_error: Option<String>,
+}
+
+/// Ce que la régie doit savoir d'un canal qui ne marche pas.
+#[derive(Default)]
+pub struct Status {
+    pub error: Option<String>,
+    pub ret_error: Option<String>,
+    /// Depuis quand l'arrivée et le retour tournent.
+    pub since: Option<std::time::Instant>,
+    pub ret_since: Option<std::time::Instant>,
+    /// Une image décodée est arrivée.
+    pub decoded: bool,
+    /// La dernière erreur des décodeurs.
+    pub decoder: Option<String>,
 }
 
 #[derive(Default)]
@@ -63,6 +79,24 @@ impl Media {
             .ingest
             .as_ref()
             .map(|i| i.feed.clone())
+    }
+
+    pub fn status(&self, n: u8) -> Status {
+        let c = self.chans.lock().unwrap();
+        let Some(c) = c.get(n as usize - 1) else {
+            return Status::default();
+        };
+        Status {
+            error: c.error.clone(),
+            ret_error: c.ret_error.clone(),
+            since: c.ingest.as_ref().map(|i| i.since),
+            ret_since: c.ret.as_ref().map(|r| r.since),
+            decoded: c
+                .ingest
+                .as_ref()
+                .is_some_and(|i| i.feed.frame.lock().unwrap().is_some()),
+            decoder: c.ingest.as_ref().and_then(|i| i.decoder_error()),
+        }
     }
 
     /// La vignette de ce qui arrive sur un canal.
@@ -134,6 +168,11 @@ impl Media {
                     _ => false,
                 }
             };
+            if want.is_none() {
+                let mut c = self.chans.lock().unwrap();
+                c[i].error = None;
+                c[i].ret_error = None;
+            }
             if restart_in {
                 let old = self.chans.lock().unwrap()[i].ingest.take();
                 drop(old);
@@ -173,8 +212,15 @@ impl Media {
                             let mut c = self.chans.lock().unwrap();
                             c[i].ret = Some(r);
                             c[i].ret_src = src;
+                            c[i].ret_error = None;
                         }
-                        Err(e) => tracing::warn!("WARN channel {n} return: {e}"),
+                        Err(e) => {
+                            let mut c = self.chans.lock().unwrap();
+                            if c[i].ret_error.as_deref() != Some(e.as_str()) {
+                                tracing::warn!("WARN channel {n} return: {e}");
+                                c[i].ret_error = Some(e);
+                            }
+                        }
                     }
                 }
             }

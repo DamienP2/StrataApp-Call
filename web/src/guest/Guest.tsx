@@ -272,6 +272,11 @@ export function Guest() {
 
   async function start() {
     setError('');
+    // Hors HTTPS (sauf sur cette machine), le navigateur refuse la caméra.
+    if (!window.isSecureContext || !navigator.mediaDevices) {
+      setError('Ce lien doit être ouvert en https:// pour la caméra.');
+      return;
+    }
     try {
       actx.current = new AudioContext();
       const s = await media();

@@ -39,17 +39,31 @@ régie (navigateur, derrière le Core) ──► écouteur INTERNE (STRATA_APP_B
   gardée dans `relay-base.txt`.
 - **Écouteur public indisponible** (port pris, pas les droits) : Call continue ; il essaie
   `httpsFallback` (8443 par défaut, 0 : aucun). L'état (`app.public_https` : port effectif,
-  certificat reconnu) est dans l'état de la régie (`access {base, via, port, warning}`, affiché
-  discrètement : « Accès invités : port 443 indisponible · 8443 | · par le Core ») et dans
-  Réglages › Call › Côté public. Les serveurs ICE ne donnent `turns:` que sur le port HTTPS qui
-  tourne.
+  certificat reconnu) est dans l'état de la régie (`access {base, via, port, warning, info}`,
+  `public::notice`) et dans Réglages › Call › Côté public. Passer par le Core est normal (en local
+  surtout) : `info` discrète (« Invités par le Core »), sans pastille. `warning` (pastille) seulement
+  pour un vrai problème : aucun accès, certificat auto-signé, liens sans HTTPS vers une autre
+  machine que celle-ci (la caméra exige HTTPS). Les serveurs ICE ne donnent `turns:` que sur le
+  port HTTPS qui tourne.
 - **Média : webrtc-rs + ffmpeg**, comme Air (pas de GStreamer : aucun autre plugin ne l'utilise,
   et la chaîne existante est MXL + ffmpeg). webrtc-rs (0.21) ne fait que le transport (ICE,
   DTLS, SRTP) ; le RTP arrivé (H.264/VP8, Opus) part vers des ffmpeg qui décodent en UYVY 1080p
   (cadré selon 16:9 | 9:16) et float32 48 kHz ; `engine.rs` écrit les flux MXL `call/<n>` et
   `call/<n>/audio`, que `outputs.rs` donne à la destination du Core (mécanisme `[outputs]`).
   Le retour : la source vidéo réglée (MXL) codée en H.264 basse latence + le son du retour
-  (intégré ou une source séparée) mixé avec l'intercom, en Opus.
+  (intégré ou une source séparée) mixé avec l'intercom, en Opus. Tout RTP écrit dans une piste
+  locale (retour, relais Off) passe par `rtc::Out` : SSRC de la piste et numéro de charge de nos
+  offres (H.264 102, VP8 96, Opus 111), sinon webrtc-rs le jette (« RTPSender created with no
+  ssrcs »).
+- **Ce qui ne marche pas se voit.** Chaque canal occupé a `issues` dans l'état de la régie
+  (`api::issues`, affichées sur le canal) : liaison média, image de l'invité (réception, décodage),
+  retour (source absente ou sans image, MXL), sortie (pas de destination « Call n », refus du
+  Core). Les erreurs de ffmpeg vont au journal (les premières en WARN). Les erreurs d'API de la
+  régie sont en français (`Cet invité n'est plus connecté`, `Droit manquant : …`).
+- **Sources du Core** (`core::sources_checked`) : la dernière liste lue reste si le Core ne répond
+  pas, avec l'erreur (montrée en tête de Réglages › Call › Canaux et sur le canal). Les flux de
+  Call lui-même (`call/<n>`, que le Core liste comme une source « Strata », voir plus bas) et les
+  sources envoyées (`way: out`) ne sont jamais proposés en retour.
 - **ICE.** webrtc-rs 0.21 ignore `nat_1to1` : les candidats « host » sont réécrits avec l'IP
   publique (`rtc::announce`, offre et candidats envoyés). Le média ne se lie qu'à l'adresse de
   l'interface publique (jamais 0.0.0.0, qui annoncerait les IP internes et 2110), sur la plage
@@ -93,7 +107,7 @@ régie (navigateur, derrière le Core) ──► écouteur INTERNE (STRATA_APP_B
 | `mos.rs` | fournisseur de contenus MOS |
 | `mail.rs` | e-mail d'invitation (SMTP de Call) |
 | `off.rs` | Off : relais journaliste ↔ invité, enregistrement |
-| `strata.rs`, `config.rs` | réglages décrits pour le Core, `settings.json` |
+| `strata.rs`, `config.rs` | réglages décrits pour le Core (une carte par canal, clés `ch<n>Output`, `ch<n>RetVideo`, `ch<n>RetAudio`, `ch<n>Tsl`, `ch<n>MxRx`…), `settings.json` |
 | `demo.rs` | mode démo |
 | `web/src/regie` | la régie (React, @strata/ui) |
 | `web/src/guest` | la page invité (React, sans @strata/ui, autonome) |
@@ -250,6 +264,7 @@ node tests/e2e/guest.js <captures>              # invité téléphone 390×844 +
 node tests/e2e/builtin.js <captures>            # (demo.sh builtin) Parler → « La régie vous parle »
 node tests/e2e/relay.js [tls]                   # WebRTC réel par le relais seul (TURN TCP, ou TLS)
 CORE_USER=… CORE_PASS=… node tests/e2e/core.js <captures>   # par un vrai Core, sans compte (ci-dessous)
+CORE=… APP=… CORE_USER=… CORE_PASS=… SOURCE="Mire 1" node tests/e2e/place.js <captures>  # hors démo (ci-dessous)
 ```
 
 `STRATA_CALL_DEMO=1` : quatre canaux, invités en attente et en test (Thomas finit son test et
@@ -265,8 +280,14 @@ dans `apps/call/` et actif, sans `[run]`), Call en démo avec son port HTTPS occ
 la régie connectée apprend `http://127.0.0.1:18107`, un navigateur sans cookie ouvre le lien,
 fait le test et part seul sur le canal voulu ; la régie sans session est renvoyée à la connexion.
 
-**Non testable ici** : Internet et les NAT réels, les vrais flux ST 2110/MXL et les destinations
-du Core, l'affichage des réglages dans le Core, l'envoi SMTP réel, Let's Encrypt, un tally de
+Parcours complet hors démo (`place.js`) : le Core installé depuis sa release (pour MXL), Call
+dans `apps/call/` avec `[run]` (lancé par le Core), une mire active, une destination réseau
+« Call 1 » (UDP) : Réglages › Call › Canaux (choix du retour), invité sans compte, test, glissé
+sur le canal 1 ; image reçue, retour image et son reçus par l'invité (stats WebRTC), sortie vers
+la destination. Le Core en HTTPS sur 443 reproduit « port 443 pris » (Call part sur 8443).
+
+**Non testable ici** : Internet et les NAT réels, les vrais flux ST 2110 et les destinations
+SDI/2110/NDI du Core, l'envoi SMTP réel, Let's Encrypt, un tally de
 mélangeur réel, les conducteurs MOS d'un vrai Core/Newsroom, les vrais téléphones (zoom,
 exposition, lampe), l'enregistrement Off réel par ffmpeg.
 
@@ -280,3 +301,10 @@ exposition, lampe), l'enregistrement Off réel par ffmpeg.
   Core.
 - L'adresse publique d'un plugin par le relais (sous-domaine ou port + 10 000, HTTPS ou non) donnée
   au plugin (variable d'environnement ou en-tête), au lieu de l'apprendre des requêtes de la régie.
+- Les flux MXL d'un plugin groupés par flux : `strata-mxl` étiquette chaque flux
+  `grouphint = "Strata:<label>"` et le Core (`sources::app_flows`) groupe sur ce qui précède `:`,
+  donc les huit flux de Call (« Call 1…4 », image et son) deviennent une seule source « Strata »
+  (une image, quatre sons). Grouper sur le libellé (« Call 1:Video ») donnerait quatre sources.
+- Dans un champ `list` des réglages, `width` est compté en `fr` (70 = 70 fois les autres
+  colonnes) et le Core ajoute toujours une option vide « — » aux `select` : Call n'utilise plus de
+  `list` pour ses canaux (une carte par canal, toujours quatre).

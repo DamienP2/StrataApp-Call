@@ -43,6 +43,17 @@ pub fn ffmpeg() -> PathBuf {
 /// Un ffmpeg lancé, arrêté quand on le lâche.
 pub struct Proc {
     child: Child,
+    /// Sa dernière erreur (stderr), pour la régie.
+    pub err: Arc<Mutex<Option<String>>>,
+}
+
+/// Un ffmpeg qui n'a pas pu partir, en clair.
+pub fn spawn_error(e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        format!("ffmpeg introuvable ({})", ffmpeg().display())
+    } else {
+        format!("ffmpeg : {e}")
+    }
 }
 
 impl Proc {
@@ -59,18 +70,30 @@ impl Proc {
             })
             .stderr(Stdio::piped());
         let mut child = c.spawn()?;
-        // Ses erreurs dans le journal, préfixées.
-        if let Some(mut err) = child.stderr.take() {
-            let task = task.to_string();
+        let last = Arc::new(Mutex::new(None));
+        // Ses erreurs dans le journal, préfixées, au fil de l'eau (la dernière gardée).
+        if let Some(err) = child.stderr.take() {
+            let (task, last) = (task.to_string(), last.clone());
             std::thread::spawn(move || {
-                let mut s = String::new();
-                let _ = err.read_to_string(&mut s);
-                for l in s.lines().filter(|l| !l.trim().is_empty()).take(20) {
-                    tracing::debug!("ffmpeg {task}: {l}");
+                use std::io::BufRead;
+                let mut n = 0;
+                for l in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+                    let l = l.trim().to_string();
+                    if l.is_empty() {
+                        continue;
+                    }
+                    n += 1;
+                    // Les premières au journal (un décodeur qui démarre en dit quelques-unes).
+                    if n <= 5 {
+                        tracing::warn!("WARN ffmpeg {task}: {l}");
+                    } else {
+                        tracing::debug!("ffmpeg {task}: {l}");
+                    }
+                    *last.lock().unwrap() = Some(l);
                 }
             });
         }
-        Ok(Proc { child })
+        Ok(Proc { child, err: last })
     }
 
     fn stdout(&mut self) -> Option<std::process::ChildStdout> {
@@ -205,10 +228,20 @@ pub struct Ingest {
     pub guest: String,
     pub fmt: Fmt,
     pub feed: Arc<Feed>,
+    pub since: Instant,
     peer: Arc<Peer>,
     ports: (u16, u16),
     stop: Arc<AtomicBool>,
-    _procs: Vec<Proc>,
+    procs: Vec<Proc>,
+}
+
+impl Ingest {
+    /// La dernière erreur de ses décodeurs.
+    pub fn decoder_error(&self) -> Option<String> {
+        self.procs
+            .iter()
+            .find_map(|p| p.err.lock().unwrap().clone())
+    }
 }
 
 impl Ingest {
@@ -252,8 +285,8 @@ impl Ingest {
             "rawvideo",
             "pipe:1",
         ]));
-        let mut vproc = Proc::spawn(&format!("Call {n} · image"), &a, false, true)
-            .map_err(|e| format!("ffmpeg: {e}"))?;
+        let mut vproc =
+            Proc::spawn(&format!("Call {n} · image"), &a, false, true).map_err(spawn_error)?;
         let mut a = args(&RTP_IN);
         a.extend(["-i".into(), a_s.display().to_string(), "-vn".into()]);
         a.extend(args(&[
@@ -267,8 +300,8 @@ impl Ingest {
             "f32le",
             "pipe:1",
         ]));
-        let mut aproc = Proc::spawn(&format!("Call {n} · son"), &a, false, true)
-            .map_err(|e| format!("ffmpeg: {e}"))?;
+        let mut aproc =
+            Proc::spawn(&format!("Call {n} · son"), &a, false, true).map_err(spawn_error)?;
         if let Some(mut out) = vproc.stdout() {
             let (feed, stop) = (feed.clone(), stop.clone());
             std::thread::Builder::new()
@@ -325,10 +358,11 @@ impl Ingest {
             guest: guest.to_string(),
             fmt,
             feed,
+            since: Instant::now(),
             peer,
             ports: (vp, ap),
             stop,
-            _procs: vec![vproc, aproc],
+            procs: vec![vproc, aproc],
         })
     }
 }
@@ -349,6 +383,7 @@ pub struct Return {
     pub thumb: Arc<Mutex<Option<Vec<u8>>>>,
     /// Une image du retour est partie il y a peu.
     pub live: Arc<AtomicU64>,
+    pub since: Instant,
     stop: Arc<AtomicBool>,
 }
 
@@ -403,8 +438,8 @@ impl Return {
         ]);
         let mut a = a;
         a.push(format!("rtp://127.0.0.1:{aport}?pkt_size=1200"));
-        let mut aproc = Proc::spawn(&format!("Call {n} · retour son"), &a, true, false)
-            .map_err(|e| format!("ffmpeg: {e}"))?;
+        let mut aproc =
+            Proc::spawn(&format!("Call {n} · retour son"), &a, true, false).map_err(spawn_error)?;
         let mut stdin = aproc.stdin().ok_or("ffmpeg stdin")?;
         let (tx, rx) = sync_channel::<Vec<f32>>(50);
         {
@@ -464,6 +499,7 @@ impl Return {
             audio: tx,
             thumb,
             live,
+            since: Instant::now(),
             stop,
         })
     }
@@ -566,7 +602,7 @@ fn return_video(
                     None => continue,
                 },
                 Err(e) => {
-                    tracing::warn!("WARN ffmpeg: {e}");
+                    tracing::warn!("WARN {}", spawn_error(e));
                     std::thread::sleep(Duration::from_secs(2));
                     continue;
                 }
@@ -633,8 +669,8 @@ impl Recorder {
             a.extend(args(&["-map", "0", "-c", "copy"]));
         }
         a.extend(["-y".into(), file.display().to_string()]);
-        let proc = Proc::spawn("Call · enregistrement Off", &a, false, false)
-            .map_err(|e| format!("ffmpeg: {e}"))?;
+        let proc =
+            Proc::spawn("Call · enregistrement Off", &a, false, false).map_err(spawn_error)?;
         let mut peers = Vec::new();
         for (p, v, au) in [
             (guest, ports[0], ports[1]),

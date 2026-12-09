@@ -1,6 +1,6 @@
 id = "call"
 name = "Strata Call"
-version = "0.1.0"
+version = "0.1.2"
 icon = "phone"
 port = 8107
 access = "/strata/access"

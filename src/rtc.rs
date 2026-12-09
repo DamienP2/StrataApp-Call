@@ -39,6 +39,7 @@ use webrtc::{
     media_stream::{
         track_local::{static_rtp::TrackLocalStaticRTP, TrackLocal},
         track_remote::{TrackRemote, TrackRemoteEvent},
+        Track,
     },
     peer_connection::{
         PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler,
@@ -276,7 +277,8 @@ impl PeerConnectionEventHandler for Handler {
                     }
                 };
                 if let Some(t) = fwd {
-                    let _ = t.write_rtp(packet.clone()).await;
+                    let out = Out::of(&t).await;
+                    let _ = out.write(&t, packet.clone()).await;
                 }
                 if addrs.is_empty() {
                     continue;
@@ -455,19 +457,64 @@ impl Peer {
     }
 }
 
+/// Le numéro de charge d'un codec dans nos offres (le navigateur répond avec les mêmes).
+fn payload_type(mime: &str) -> u8 {
+    if mime.eq_ignore_ascii_case(MIME_TYPE_H264) {
+        102
+    } else if mime.eq_ignore_ascii_case(MIME_TYPE_VP8) {
+        96
+    } else {
+        PT_AUDIO
+    }
+}
+
+/// Ce que webrtc-rs exige d'un paquet écrit dans une piste locale : son SSRC et le numéro de
+/// charge négocié (sinon il le refuse : « RTPSender created with no ssrcs »).
+#[derive(Clone, Copy)]
+pub struct Out {
+    ssrc: u32,
+    pt: u8,
+}
+
+impl Out {
+    pub async fn of(track: &TrackLocalStaticRTP) -> Out {
+        let c = track.codings().await;
+        let c = c.first();
+        Out {
+            ssrc: c.and_then(|c| c.rtp_coding_parameters.ssrc).unwrap_or(0),
+            pt: c
+                .map(|c| payload_type(&c.codec.mime_type))
+                .unwrap_or(PT_AUDIO),
+        }
+    }
+
+    pub async fn write(
+        &self,
+        track: &TrackLocalStaticRTP,
+        mut p: rtp::packet::Packet,
+    ) -> Result<(), String> {
+        p.header.ssrc = self.ssrc;
+        p.header.payload_type = self.pt;
+        p.header.extension = false;
+        p.header.extensions.clear();
+        track.write_rtp(p).await.map_err(|e| e.to_string())
+    }
+}
+
 /// Le RTP d'un ffmpeg (sur `sock`) vers une piste locale, jusqu'à `stop`.
 pub async fn pump(
     sock: tokio::net::UdpSocket,
     track: Arc<TrackLocalStaticRTP>,
     stop: Arc<AtomicBool>,
 ) {
+    let out = Out::of(&track).await;
     let mut buf = vec![0u8; 2048];
     while !stop.load(Ordering::Relaxed) {
         let r = tokio::time::timeout(Duration::from_millis(500), sock.recv_from(&mut buf)).await;
         let Ok(Ok((n, _))) = r else { continue };
         let mut b = BytesMut::from(&buf[..n]);
         if let Ok(p) = rtp::packet::Packet::unmarshal(&mut b) {
-            let _ = track.write_rtp(p).await;
+            let _ = out.write(&track, p).await;
         }
     }
 }

@@ -652,29 +652,66 @@ pub fn guest_base(app: &App) -> (String, Via) {
     choose(&app.settings(), https, relay.as_deref())
 }
 
-/// L'accès des invités, pour la régie : l'adresse des liens et un avertissement discret.
+/// Un nom qui ne mène qu'à cette machine (`localhost`, 127.0.0.1, ::1).
+fn local_only(base: &str) -> bool {
+    let rest = base.split("://").nth(1).unwrap_or(base);
+    let host = clean_host(rest).unwrap_or(rest);
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host.rsplit_once(':').map_or(host, |(h, _)| h),
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| plain(ip).is_loopback())
+}
+
+/// Ce que la régie montre de l'accès des invités : rien quand il marche par le chemin prévu, une
+/// info discrète quand il passe ailleurs mais marche (par le Core, port de repli), un
+/// avertissement seulement s'il y a un vrai problème (aucun accès, certificat refusé par les
+/// navigateurs, pas de HTTPS alors que l'invité n'est pas sur cette machine : la caméra l'exige).
+pub fn notice(
+    s: &Settings,
+    https: Option<(u16, bool)>,
+    base: &str,
+    via: Via,
+) -> (Option<String>, Option<String>) {
+    let p = s.https_port;
+    match via {
+        Via::Url => (None, None),
+        Via::Public => match https {
+            Some((_, false)) => (Some("Accès invités : certificat auto-signé".into()), None),
+            Some((q, true)) if q != p => (None, Some(format!("Invités par le port {q}"))),
+            _ => (None, None),
+        },
+        Via::Core if base.starts_with("https://") => (None, Some("Invités par le Core".into())),
+        Via::Core if local_only(base) => (
+            None,
+            Some("Invités par le Core, sur cette machine seulement".into()),
+        ),
+        Via::Core => (
+            Some("Accès invités sans HTTPS : caméra refusée hors de cette machine".into()),
+            None,
+        ),
+        Via::Guess => (
+            Some(format!("Aucun accès invités : port {p} indisponible")),
+            None,
+        ),
+    }
+}
+
+/// L'accès des invités, pour la régie : l'adresse des liens, un avertissement ou une info.
 pub fn access(app: &App) -> serde_json::Value {
     let s = app.settings();
     let https = *app.public_https.lock().unwrap();
     let (base, via) = guest_base(app);
-    let p = s.https_port;
-    let warning = match (via, https) {
-        (Via::Url, _) => None,
-        (_, Some((q, _))) if q == p => None,
-        (Via::Public, Some((q, _))) => Some(format!("Accès invités : port {p} indisponible · {q}")),
-        (Via::Core, _) if base.starts_with("https://") => Some(format!(
-            "Accès invités : port {p} indisponible · par le Core"
-        )),
-        (Via::Core, _) => Some(format!(
-            "Accès invités : port {p} indisponible · par le Core, sans HTTPS"
-        )),
-        _ => Some(format!("Accès invités : port {p} indisponible")),
-    };
+    let (warning, info) = notice(&s, https, &base, via);
     serde_json::json!({
         "base": base,
         "via": match via { Via::Url => "url", Via::Public => "public", Via::Core => "core", Via::Guess => "guess" },
         "port": https.map(|h| h.0),
         "warning": warning,
+        "info": info,
     })
 }
 
@@ -808,6 +845,44 @@ mod tests {
         h.remove("x-forwarded-for");
         assert_eq!(client_ip(&h, lo), lo);
         assert_eq!(client_ip(&h, "::ffff:198.51.100.4".parse().unwrap()), guest);
+    }
+
+    #[test]
+    fn access_notice() {
+        let s = Settings::default();
+        let core = "https://call.strata01";
+        assert_eq!(
+            notice(&s, Some((8443, false)), core, Via::Core),
+            (None, Some("Invités par le Core".into()))
+        );
+        assert!(notice(&s, None, "http://127.0.0.1:18107", Via::Core)
+            .0
+            .is_none());
+        assert!(notice(&s, None, "http://[::1]:18107", Via::Core)
+            .0
+            .is_none());
+        assert!(notice(&s, None, "http://10.0.0.5:18107", Via::Core)
+            .0
+            .unwrap()
+            .contains("HTTPS"));
+        assert!(notice(&s, None, "https://203.0.113.9", Via::Guess)
+            .0
+            .unwrap()
+            .contains("Aucun"));
+        assert!(notice(&s, Some((443, false)), "https://x", Via::Public)
+            .0
+            .unwrap()
+            .contains("auto-signé"));
+        assert_eq!(
+            notice(&s, Some((443, true)), "https://x", Via::Public),
+            (None, None)
+        );
+        assert!(
+            notice(&s, Some((8443, true)), "https://x:8443", Via::Public)
+                .1
+                .is_some()
+        );
+        assert_eq!(notice(&s, None, "https://x", Via::Url), (None, None));
     }
 
     #[test]

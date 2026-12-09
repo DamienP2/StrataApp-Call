@@ -66,6 +66,8 @@ export interface Channel {
   awaited: string | null;
   live: boolean;
   retLive: boolean;
+  /** Ce qui ne marche pas sur ce canal, en clair. */
+  issues?: string[];
 }
 
 export type InviteState = 'created' | 'scheduled' | 'sent' | 'active' | 'test' | 'ready' | 'connected' | 'expired' | 'revoked';
@@ -116,7 +118,7 @@ export interface State {
   linkHours: number;
   openDefault: string;
   closeDefault: string;
-  access: { base: string; via: 'url' | 'public' | 'core' | 'guess'; port: number | null; warning: string | null };
+  access: { base: string; via: 'url' | 'public' | 'core' | 'guess'; port: number | null; warning: string | null; info?: string | null };
   public: { what: string; error: string | null }[];
   channels: Channel[];
   waiting: Guest[];

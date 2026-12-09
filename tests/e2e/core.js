@@ -19,13 +19,13 @@ const ok = (c, m) => {
     p.on('pageerror', (e) => errs.push(`${tag} PAGEERR ${e.message}`));
   };
   // Sans session : la régie est fermée, la page de l'invité est ouverte.
-  const anon = await b.newContext();
+  const anon = await b.newContext({ ignoreHTTPSErrors: true });
   const a = await anon.newPage();
   const r0 = await a.goto(APP + '/');
   ok(a.url().startsWith(CORE) || r0.status() === 401, `régie sans session → connexion du Core (${a.url()})`);
   ok((await anon.request.get(APP + '/api/state')).status() === 401, 'API de la régie sans session → 401');
   // La régie, connectée au Core.
-  const regie = await b.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, locale: 'fr-FR' });
+  const regie = await b.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, locale: 'fr-FR', ignoreHTTPSErrors: true });
   const login = await regie.request.post(CORE + '/api/auth/login', {
     data: { username: process.env.CORE_USER, password: process.env.CORE_PASS },
     headers: { origin: CORE },
@@ -36,7 +36,7 @@ const ok = (c, m) => {
   await r.goto(APP + '/');
   await r.waitForSelector('.cl-access');
   const warn = await r.locator('.cl-access').first().innerText();
-  ok(/indisponible/.test(warn), `avertissement : ${warn}`);
+  ok(/par le Core/.test(warn), `accès : ${warn}`);
   await r.screenshot({ path: `${OUT}/core-regie.png` });
   const api = async (m, p, body) =>
     r.evaluate(
@@ -55,7 +55,7 @@ const ok = (c, m) => {
   const inv = await api('POST', '/api/invites', { name: 'Léa Garnier', show: 'France Soir', air: Date.now() + 1800000, target: 4, fmt: '16:9', opens: 'now', closes: '120', send: 'none' });
   ok(inv.link.startsWith(APP + '/j/'), `lien : ${inv.link.replace(/\/j\/.*/, '/j/…')}`);
   // L'invité : un autre navigateur, sans aucun cookie.
-  const phone = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true, userAgent: UA, locale: 'fr-FR' });
+  const phone = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true, userAgent: UA, locale: 'fr-FR', ignoreHTTPSErrors: true });
   const p = await phone.newPage();
   watch(p, 'invité');
   await p.goto(inv.link);
@@ -83,7 +83,7 @@ const ok = (c, m) => {
   await r.waitForTimeout(1000);
   await r.screenshot({ path: `${OUT}/core-regie-canal.png` });
   // Une deuxième ouverture du lien, toujours par le Core : refusée.
-  const p2 = await (await b.newContext()).newPage();
+  const p2 = await (await b.newContext({ ignoreHTTPSErrors: true })).newPage();
   await p2.goto(inv.link);
   await p2.waitForSelector('h1');
   console.log('2e ouverture :', await p2.locator('h1').innerText());

@@ -490,12 +490,15 @@ impl Board {
     /// Glisser-déposer : un invité vers la file (0) ou un canal (1 à 4). Un canal occupé échange :
     /// son invité prend la place d'où vient celui qu'on dépose (l'autre canal, ou la file).
     pub fn place(&mut self, id: &str, dest: Dest) -> Result<Moved, &'static str> {
-        let g = self.guests.get(id).ok_or("no such guest")?;
+        let g = self
+            .guests
+            .get(id)
+            .ok_or("Cet invité n'est plus connecté")?;
         if g.kind != Kind::Direct {
-            return Err("not a live guest");
+            return Err("Un invité Off ne va pas sur un canal");
         }
         if dest as usize > CHANNELS {
-            return Err("no such channel");
+            return Err("Ce canal n'existe pas");
         }
         let from = self.channel_of(id);
         let mut m = Moved::default();
