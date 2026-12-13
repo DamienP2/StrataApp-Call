@@ -10,8 +10,8 @@ use crate::model::CHANNELS;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ChannelCfg {
-    /// La destination du Core où part le canal (`2110:<flux>`, `sdi:…`, `ndi:…`) ; vide : celle
-    /// qui s'appelle « Call <n> », s'il y en a une.
+    /// La destination du Core où partait le canal avant que le Core la donne (son canal « Call
+    /// n ») ; vide : celle qui s'appelle « Call <n> ». Dite au Core, qui la reprend.
     pub output: String,
     /// La source du Core montrée à l'invité (clé de `/api/sources`).
     pub ret_video: String,

@@ -1,6 +1,7 @@
 //! Les réglages de Call, montrés par le Core (Réglages › Call) : `GET/PUT /strata/settings`.
-//! Tout ce qui est configuration est ici, rien dans l'interface du plugin : par canal la sortie, le
-//! retour (image et son), les ports de la matrice et l'index TSL ; le mode de l'intercom ; le
+//! Tout ce qui est configuration est ici, rien dans l'interface du plugin : par canal le retour
+//! (image et son), les ports de la matrice et l'index TSL (sa sortie : Réglages › Call › Sorties,
+//! `/strata/outputs`) ; le mode de l'intercom ; le
 //! côté public des invités (adresse, certificat, ports, relais TURN) ; les invitations ; les
 //! qualités ; l'e-mail ; l'Off.
 use axum::{
@@ -19,12 +20,19 @@ pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/strata/settings", get(get_settings).put(put_settings))
         .route("/strata/changed", post(changed))
+        .route("/strata/outputs", get(outputs))
 }
 
 async fn changed(State(s): State<Arc<App>>) -> StatusCode {
     s.core.forget();
     s.changed();
+    s.outputs.poke();
     StatusCode::NO_CONTENT
+}
+
+/// Les canaux, à qui le Core donne leur sortie (lus par le Core, depuis la machine).
+async fn outputs(State(s): State<Arc<App>>) -> Json<Value> {
+    Json(crate::outputs::channels(&s))
 }
 
 fn opt(value: impl ToString, label: impl ToString) -> Value {
@@ -45,7 +53,6 @@ fn keep(mut opts: Vec<Value>, used: impl Iterator<Item = String>, fr: bool) -> V
 /// Ce que les listes du Core proposent.
 #[derive(Default)]
 struct Choices {
-    dests: Vec<(String, String)>,
     videos: Vec<(String, String)>,
     sounds: Vec<(String, String)>,
     flows_in: Vec<(String, String)>,
@@ -60,17 +67,6 @@ fn choices(app: &App) -> Choices {
     if app.demo.is_some() {
         return c;
     }
-    let (dests, err) = app.core.destinations_checked();
-    c.errors.extend(err.map(|e| ("destinations", e)));
-    c.dests = dests
-        .iter()
-        .filter_map(|d| {
-            Some((
-                d["id"].as_str()?.to_string(),
-                d["name"].as_str().unwrap_or("").to_string(),
-            ))
-        })
-        .collect();
     let (sources, err) = app.core.sources_checked();
     c.errors.extend(err.map(|e| ("sources", e)));
     for s in &sources {
@@ -165,11 +161,7 @@ fn doc(app: &App, fr: bool) -> Value {
     let w = |en: &'static str, f: &'static str| if fr { f } else { en };
     let s = app.settings();
     let c = choices(app);
-    let auto = opt("", w("“Call n” (automatic)", "« Call n » (auto)"));
     let none = || opt("", "—");
-    let mut dests = vec![auto];
-    dests.extend(c.dests.iter().map(|(v, l)| opt(v, l)));
-    let dests = keep(dests, s.channels.iter().map(|x| x.output.clone()), fr);
     let mut videos = vec![none()];
     videos.extend(c.videos.iter().map(|(v, l)| opt(v, l)));
     let videos = keep(videos, s.channels.iter().map(|x| x.ret_video.clone()), fr);
@@ -213,7 +205,6 @@ fn doc(app: &App, fr: bool) -> Value {
             json!({
                 "title": format!("Call {n}"), "icon": "cast",
                 "fields": [
-                    sel_value(&format!("ch{n}Output"), w("Output", "Sortie"), &dests, &x.output),
                     { "key": format!("ch{n}Tsl"), "type": "number", "label": w("TSL index (0: none)", "Index TSL (0 : aucun)"), "value": x.tsl, "min": 0, "max": 65535, "step": 1 },
                     sel_value(&format!("ch{n}RetVideo"), w("Return video", "Retour vidéo"), &videos, &x.ret_video),
                     sel_value(&format!("ch{n}RetAudio"), w("Return sound", "Retour son"), &sounds, &x.ret_audio),
@@ -429,7 +420,6 @@ fn apply(
                 for (i, r) in rows.iter().take(CHANNELS).enumerate() {
                     let c = &mut s.channels[i];
                     if k == "channels" {
-                        c.output = text(&r["output"]);
                         c.ret_video = text(&r["retVideo"]);
                         c.ret_audio = text(&r["retAudio"]);
                         c.tsl = num(&r["tsl"]).unwrap_or(0.0).max(0.0) as u32;
@@ -445,7 +435,6 @@ fn apply(
                 let (n, field) = per_channel(k).unwrap_or_default();
                 let c = &mut s.channels[n - 1];
                 match field {
-                    "Output" => c.output = text(v),
                     "RetVideo" => c.ret_video = text(v),
                     "RetAudio" => c.ret_audio = text(v),
                     "Tsl" => c.tsl = num(v).unwrap_or(0.0).max(0.0) as u32,
@@ -562,7 +551,8 @@ mod tests {
             "intercom": "builtin", "relay": false, "turnPort": 3479, "tlsMode": "files", "smtpPass": "s3cret", "publicUrl": "https://call.exemple.fr/", "rate": "50",
         });
         apply(&mut s, v.as_object().unwrap(), true).unwrap();
-        assert_eq!(s.channels[0].output, "2110:c1");
+        // La sortie se donne dans le Core : celle d'avant reste, pour qu'il la reprenne.
+        assert_eq!(s.channels[0].output, "");
         assert_eq!(s.channels[0].tsl, 3);
         assert_eq!((s.channels[0].mx_rx_ch, s.channels[0].mx_tx_ch), (4, 2));
         assert!(s.builtin());

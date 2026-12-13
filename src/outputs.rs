@@ -1,21 +1,69 @@
 //! Les sorties des canaux : chaque canal donne ses flux MXL (`call/<n>`, image et son) à la
-//! destination du Core réglée pour lui (sinon celle qui s'appelle « Call <n> »), par le
-//! mécanisme `[outputs]` du Core. Revu toutes les 3 s : un Core relancé, une destination changée,
-//! tout revient seul ; une destination qui n'est plus voulue est rendue.
+//! destination que le Core lui donne (son canal « Call n », `/strata/outputs` : Réglages › Call ›
+//! Sorties), par le mécanisme `[outputs]` du Core. Revu toutes les 3 s : un Core relancé, une
+//! destination changée, tout revient seul ; une destination qui n'est plus voulue est rendue.
+//!
+//! Avant les canaux, la destination d'un canal était réglée ici (sinon celle qui s'appelle
+//! « Call <n> ») : elle le reste tant que le Core ne l'a pas reprise (`/strata/outputs` la lui
+//! dit), rien ne change à l'antenne.
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Condvar, Mutex},
     time::Duration,
 };
 
-use crate::{core::destination_for, engine::channel_flow, model::CHANNELS, App};
+use serde_json::{json, Value};
+
+use crate::{
+    config::Settings, core::destination_for, engine::channel_flow, model::CHANNELS, App,
+};
 
 #[derive(Default)]
 pub struct Outputs {
     started: Mutex<BTreeSet<String>>,
     /// Le dernier refus du Core, par destination.
     errors: Mutex<BTreeMap<String, String>>,
+    /// Les destinations de Call, à la dernière lecture.
+    listed: Mutex<Vec<Value>>,
     wake: (Mutex<bool>, Condvar),
+}
+
+/// L'id du canal du Core d'un canal de Call.
+fn channel_id(n: u8) -> String {
+    n.to_string()
+}
+
+/// La destination d'un canal : celle que le Core lui a donnée ; sinon, réservée à Call sans canal
+/// (d'avant les canaux), celle d'avant (réglée, ou « Call <n> »).
+pub fn held(listed: &[Value], s: &Settings, n: u8) -> Option<String> {
+    let id = channel_id(n);
+    let given = listed
+        .iter()
+        .find(|d| d["channel"].as_str() == Some(id.as_str()));
+    if let Some(d) = given {
+        return d["id"].as_str().map(str::to_string);
+    }
+    let old = destination_for(listed, &s.channel(n).output, n)?;
+    listed
+        .iter()
+        .any(|d| d["id"] == old.as_str() && d["channel"].as_str().unwrap_or("").is_empty())
+        .then_some(old)
+}
+
+/// `GET /strata/outputs` : les canaux, une sortie chacun ; `outputs` : celle d'avant les canaux,
+/// que le Core reprend.
+pub fn channels(app: &App) -> Value {
+    let listed = app.outputs.listed.lock().unwrap().clone();
+    let s = app.settings();
+    let l: Vec<Value> = (1..=CHANNELS as u8)
+        .map(|n| {
+            let before: Vec<String> = destination_for(&listed, &s.channel(n).output, n)
+                .into_iter()
+                .collect();
+            json!({ "id": channel_id(n), "name": format!("Call {n}"), "many": false, "outputs": before })
+        })
+        .collect();
+    json!({ "channels": l })
 }
 
 impl Outputs {
@@ -39,14 +87,10 @@ impl Outputs {
         if listed.is_empty() {
             return;
         }
+        *self.listed.lock().unwrap() = listed.clone();
         let s = app.settings();
         let want: BTreeMap<String, String> = (1..=CHANNELS as u8)
-            .filter_map(|n| {
-                Some((
-                    destination_for(&listed, &s.channel(n).output, n)?,
-                    channel_flow(n),
-                ))
-            })
+            .filter_map(|n| Some((held(&listed, &s, n)?, channel_flow(n))))
             .collect();
         let ours = format!("{}/", crate::core::app_id());
         let source_of = |id: &str| {
@@ -120,7 +164,7 @@ pub fn label(app: &App, n: u8) -> Option<String> {
         return Some(d.output(n));
     }
     let listed = app.core.destinations();
-    let id = destination_for(&listed, &app.settings().channel(n).output, n)?;
+    let id = held(&listed, &app.settings(), n)?;
     Some(
         listed
             .iter()
@@ -139,14 +183,39 @@ pub fn problem(app: &App, n: u8) -> Option<String> {
     if let Some(e) = err {
         return Some(format!("Sortie : destinations du Core illisibles ({e})"));
     }
-    let Some(id) = destination_for(&listed, &app.settings().channel(n).output, n) else {
-        return Some(format!(
-            "Sortie : pas de destination « Call {n} » dans le Core"
-        ));
+    let Some(id) = held(&listed, &app.settings(), n) else {
+        return Some("Sortie : aucune".to_string());
     };
     if !listed.iter().any(|d| d["id"] == id.as_str()) {
         return Some(format!("Sortie : destination {id} absente du Core"));
     }
     let e = app.outputs.errors.lock().unwrap().get(&id).cloned()?;
     Some(format!("Sortie : {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_core_gives_the_output_of_a_channel() {
+        let mut s = Settings::default();
+        s.channels[0].output = "sdi:c0/1".into();
+        // Avant les canaux : réservées sans canal, la réglée et « Call 2 ».
+        let before = vec![
+            json!({ "id": "sdi:c0/1", "name": "SDI 1", "channel": "" }),
+            json!({ "id": "ndi:x", "name": "Call 2" }),
+        ];
+        assert_eq!(held(&before, &s, 1).as_deref(), Some("sdi:c0/1"));
+        assert_eq!(held(&before, &s, 2).as_deref(), Some("ndi:x"));
+        assert_eq!(held(&before, &s, 3), None);
+        // Reprises par le Core, puis la première donnée au canal 3.
+        let after = vec![
+            json!({ "id": "sdi:c0/1", "name": "SDI 1", "channel": "3" }),
+            json!({ "id": "ndi:x", "name": "Call 2", "channel": "2" }),
+        ];
+        assert_eq!(held(&after, &s, 1), None);
+        assert_eq!(held(&after, &s, 2).as_deref(), Some("ndi:x"));
+        assert_eq!(held(&after, &s, 3).as_deref(), Some("sdi:c0/1"));
+    }
 }

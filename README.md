@@ -7,8 +7,9 @@ installer). Plugin du Core (port 8107), ouvert depuis Strata Core.
   (échange si le canal est pris), d'un canal à l'autre ou en attente. Par canal : image, tally
   ANTENNE / PRÉVISU, qualité du réseau, tests, vumètre, gain, format 16:9 | 9:16, « Retour » (ce
   que l'invité voit vraiment), équipement de l'invité, raccrocher.
-- **Sorties** : chaque canal sort vers les flux du Core (destination « Call 1…4 » : l'image et le
-  micro de l'invité), par MXL et le mécanisme `[outputs]` du Core.
+- **Sorties** : chaque canal (« Call 1…4 ») sort vers la sortie que le Core lui donne (*Réglages ›
+  Call › Sorties* : l'image et le micro de l'invité), par MXL et le mécanisme `[outputs]` du Core.
+  Celle d'avant (réglée, ou nommée « Call n ») est reprise par le Core.
 - **Retour** : par canal, une source vidéo et un son (« Intégré » ou une source séparée, un N-1),
   plus l'intercom par-dessus. Réglés dans le Core.
 - **Intercom** : « Matrice » (chaque canal donne ses ports à la matrice d'ordres ; la régie parle
