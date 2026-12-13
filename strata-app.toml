@@ -7,7 +7,7 @@ access = "/strata/access"
 settings = "/strata/settings"
 
 [requires]
-core = ">=0.5.137, <1"
+core = ">=0.5.139, <1"
 
 [run]
 command = "bin/strata-call"
@@ -24,6 +24,9 @@ create = "/strata/mos/create"
 [outputs]
 name = "Sorties des canaux"
 channels = "/strata/outputs"
+
+[inputs]
+path = "/strata/inputs"
 
 [sends]
 name = "Envois des enregistrements"

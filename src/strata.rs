@@ -1,13 +1,13 @@
 //! Les réglages de Call, montrés par le Core (Réglages › Call) : `GET/PUT /strata/settings`.
 //! Tout ce qui est configuration est ici, rien dans l'interface du plugin : par canal le retour
-//! (image et son), les ports de la matrice et l'index TSL (sa sortie : Réglages › Call › Sorties,
-//! `/strata/outputs`) ; le mode de l'intercom ; le
+//! (image et son), les ports de la matrice et l'index TSL (sa sortie : Réglages › Call › Flux,
+//! `/strata/outputs` ; l'image du retour aussi là, `/strata/inputs`) ; le mode de l'intercom ; le
 //! côté public des invités (adresse, certificat, ports, relais TURN) ; les invitations ; les
 //! qualités ; l'e-mail ; l'Off.
 use axum::{
-    extract::State,
+    extract::{Path, State},
     http::{HeaderMap, StatusCode},
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use serde::Deserialize;
@@ -21,6 +21,56 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/strata/settings", get(get_settings).put(put_settings))
         .route("/strata/changed", post(changed))
         .route("/strata/outputs", get(outputs))
+        .route("/strata/inputs", get(inputs))
+        .route("/strata/inputs/{id}", put(set_input))
+}
+
+/// L'image du retour de chaque canal (une source du Core), la même que dans Réglages › Call :
+/// le Core la montre et la change (Réglages › Call › Flux). Un invité sur le canal la voit.
+async fn inputs(State(app): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
+    admin(&me)?;
+    let s = app.settings();
+    let b = app.hub.board.lock().unwrap().clone();
+    let l: Vec<Value> = (1..=CHANNELS as u8)
+        .map(|n| {
+            json!({ "id": n.to_string(), "name": format!("Call {n}"), "source": s.channel(n).ret_video,
+                "kinds": ["video"], "busy": b.on(n).is_some() })
+        })
+        .collect();
+    Ok(Json(json!({ "inputs": l })))
+}
+
+#[derive(Deserialize)]
+struct InputPut {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    force: bool,
+}
+
+/// Le Core donne au retour d'un canal une source (vide : aucune).
+async fn set_input(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    me: User,
+    Json(p): Json<InputPut>,
+) -> ApiResult<StatusCode> {
+    admin(&me)?;
+    let n = id
+        .parse::<u8>()
+        .ok()
+        .filter(|n| (1..=CHANNELS as u8).contains(n))
+        .ok_or((StatusCode::NOT_FOUND, format!("no such input: {id}")))?;
+    if !p.force && app.hub.board.lock().unwrap().on(n).is_some() {
+        return Err((StatusCode::CONFLICT, "on air".into()));
+    }
+    let mut s = (*app.settings()).clone();
+    s.channels[n as usize - 1].ret_video = p.source.trim().to_string();
+    app.set_settings(s)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    tracing::info!("Call {n}: return {:?} (set in the Core by {})", p.source.trim(), me.display);
+    app.changed();
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn changed(State(s): State<Arc<App>>) -> StatusCode {
