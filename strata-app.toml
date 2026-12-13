@@ -27,6 +27,89 @@ name = "Sorties des canaux"
 [sends]
 name = "Envois des enregistrements"
 
+# API, montrée par le Core (Réglages › Call › API). Pas de [control] : le tally TSL (UDP) de Call
+# n'est pas un protocole du Core. Ses chemins passent par le Core avec une session.
+[api]
+http = "/api"
+events = "/api/ws"
+
+[[api.commands]]
+id = "place"
+group = "Canaux"
+name = "Prendre un invité"
+description = "Met un invité sur un canal."
+http = "POST /place"
+body = '{"guest": "{guest}", "ch": {channel}}'
+params = [
+  { id = "guest", name = "Invité", description = "id de l'invité", example = "g1" },
+  { id = "channel", name = "Canal", type = "number", description = "1 à 4", example = "1" },
+]
+
+[[api.commands]]
+id = "hang"
+group = "Canaux"
+name = "Raccrocher"
+description = "Raccroche l'invité du canal."
+http = "POST /channels/{channel}/hang"
+response = '{"guest": "g1"}'
+params = [{ id = "channel", name = "Canal", type = "number", description = "1 à 4", example = "1" }]
+
+[[api.commands]]
+id = "mute"
+group = "Canaux"
+name = "Couper"
+description = "Coupe (true) ou rouvre (false) le son du canal."
+http = "POST /channels/{channel}"
+body = '{"mute": {mute}}'
+response = '{"ok": true}'
+params = [
+  { id = "channel", name = "Canal", type = "number", description = "1 à 4", example = "1" },
+  { id = "mute", name = "Coupé", type = "bool", example = "true" },
+]
+
+[[api.commands]]
+id = "gain"
+group = "Canaux"
+name = "Gain"
+description = "Le gain du canal, de -40 à +12 dB."
+http = "POST /channels/{channel}"
+body = '{"gain": {gain}}'
+response = '{"ok": true}'
+params = [
+  { id = "channel", name = "Canal", type = "number", description = "1 à 4", example = "1" },
+  { id = "gain", name = "Gain", type = "number", description = "dB", example = "0" },
+]
+
+[[api.commands]]
+id = "tally"
+group = "Canaux"
+name = "Tally"
+description = "Le tally du canal : pgm, pvw ou off."
+http = "POST /tally"
+body = '{"channel": {channel}, "tally": "{tally}"}'
+response = '{"ok": true}'
+params = [
+  { id = "channel", name = "Canal", type = "number", description = "1 à 4", example = "1" },
+  { id = "tally", name = "Tally", description = "pgm, pvw ou off", example = "pgm" },
+]
+
+[[api.commands]]
+id = "off-rec"
+group = "Off"
+name = "Enregistrer"
+description = "Lance (true) ou arrête (false) l'enregistrement de l'entretien Off."
+http = "POST /off/rec"
+body = '{"on": {on}}'
+response = '{"ok": true}'
+params = [{ id = "on", name = "En marche", type = "bool", example = "true" }]
+
+[[api.commands]]
+id = "state"
+group = "État"
+name = "Lire l'état"
+description = "Canaux, invités, tally, enregistrements."
+http = "GET /state"
+
 [[storage]]
 id = "recordings"
 name = "Enregistrements"
