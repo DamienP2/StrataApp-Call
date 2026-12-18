@@ -68,7 +68,11 @@ async fn set_input(
     s.channels[n as usize - 1].ret_video = p.source.trim().to_string();
     app.set_settings(s)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    tracing::info!("Call {n}: return {:?} (set in the Core by {})", p.source.trim(), me.display);
+    tracing::info!(
+        "Call {n}: return {:?} (set in the Core by {})",
+        p.source.trim(),
+        me.display
+    );
     app.changed();
     Ok(StatusCode::NO_CONTENT)
 }

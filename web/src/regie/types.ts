@@ -68,6 +68,19 @@ export interface Channel {
   retLive: boolean;
   /** Ce qui ne marche pas sur ce canal, en clair. */
   issues?: string[];
+  /** Les compteurs de la sortie du canal, depuis le lancement. */
+  fluidity?: Fluidity;
+}
+
+export interface Fluidity {
+  late: number;
+  repeated: number;
+  skipped: number;
+  holes: number;
+  underruns: number;
+  audioLate: number;
+  audioHoles: number;
+  realtime: boolean;
 }
 
 export type InviteState = 'created' | 'scheduled' | 'sent' | 'active' | 'test' | 'ready' | 'connected' | 'expired' | 'revoked';

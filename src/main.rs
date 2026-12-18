@@ -16,13 +16,16 @@ mod guard;
 mod hub;
 mod image;
 mod invites;
+mod jitter;
 mod mail;
 mod media;
 mod model;
 mod mos;
 mod off;
 mod outputs;
+mod pace;
 mod public;
+mod rt;
 mod rtc;
 mod signal;
 mod strata;
@@ -67,6 +70,8 @@ pub struct App {
     pub core: core::Core,
     pub hub: hub::Hub,
     pub media: channels::Media,
+    /// Les compteurs de fluidité des canaux et du son.
+    pub fluidity: engine::Meters,
     pub off: off::Off,
     pub outputs: outputs::Outputs,
     pub demo: Option<Arc<demo::Demo>>,
@@ -318,6 +323,7 @@ async fn main() {
             core: core::Core::new(&core_url),
             hub: hub::Hub::load(&data_dir),
             media: channels::Media::new(),
+            fluidity: engine::Meters::default(),
             off: off::Off::default(),
             outputs: outputs::Outputs::default(),
             demo: demo.clone(),

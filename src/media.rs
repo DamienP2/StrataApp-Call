@@ -8,7 +8,6 @@
 //!   pistes du lien de l'invité.
 //! - **Enregistrement** (Off) : le RTP des deux navigateurs vers un ffmpeg qui écrit le fichier.
 use std::{
-    collections::VecDeque,
     io::{Read, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -21,15 +20,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{image, model::Fmt, rtc::Peer};
+use crate::{
+    engine::Fluidity,
+    image,
+    jitter::{Frames, Sound},
+    model::Fmt,
+    rtc::Peer,
+};
 
 /// La taille des images des canaux.
 pub const W: usize = 1920;
 pub const H: usize = 1080;
-/// Le son : 48 kHz stéréo.
-pub const RATE: usize = 48_000;
-/// Au plus 300 ms de son en réserve (au-delà, le plus vieux part).
-const RING_MAX: usize = RATE * 2 * 3 / 10;
 
 /// Le programme : `STRATA_FFMPEG`, sinon `ffmpeg` du système.
 pub fn ffmpeg() -> PathBuf {
@@ -190,36 +191,74 @@ fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
 }
 
-/// Ce qui arrive d'un invité, décodé.
+/// Ce qui arrive d'un invité, décodé, dans ses réserves de gigue (`jitter`).
 pub struct Feed {
-    /// La dernière image (UYVY W × H) et quand elle est arrivée.
-    pub frame: Mutex<Option<(Instant, Arc<Vec<u8>>)>>,
-    /// Le son, entrelacé stéréo.
-    pub ring: Mutex<VecDeque<f32>>,
+    /// Ses images (UYVY W × H) : deux d'avance au plus, prises une par top de la sortie.
+    frames: Mutex<Frames<Arc<Vec<u8>>>>,
+    /// Quand la dernière image est arrivée.
+    arrived: Mutex<Option<Instant>>,
+    /// Son son, entrelacé stéréo.
+    sound: Mutex<Sound>,
     /// La vignette de la régie.
     pub thumb: Mutex<Option<Vec<u8>>>,
+    /// Les compteurs du canal.
+    stats: Arc<Fluidity>,
 }
 
 impl Feed {
-    fn new() -> Arc<Feed> {
+    pub fn new(stats: Arc<Fluidity>) -> Arc<Feed> {
         Arc::new(Feed {
-            frame: Mutex::new(None),
-            ring: Mutex::new(VecDeque::new()),
+            frames: Mutex::new(Frames::default()),
+            arrived: Mutex::new(None),
+            sound: Mutex::new(Sound::default()),
             thumb: Mutex::new(None),
+            stats,
         })
     }
 
-    /// `n` échantillons stéréo (2 × n valeurs) ; du silence s'il en manque.
+    /// Une image décodée.
+    pub fn push_frame(&self, frame: Vec<u8>) {
+        let mut q = self.frames.lock().unwrap();
+        let before = q.skipped();
+        q.push(Arc::new(frame));
+        self.stats.add_skipped(q.skipped() - before);
+        drop(q);
+        *self.arrived.lock().unwrap() = Some(Instant::now());
+    }
+
+    /// L'image du top de la sortie ; None : rien de neuf.
+    pub fn take_frame(&self) -> Option<Arc<Vec<u8>>> {
+        let mut q = self.frames.lock().unwrap();
+        let before = q.skipped();
+        let f = q.take();
+        self.stats.add_skipped(q.skipped() - before);
+        f
+    }
+
+    /// Une image a-t-elle été décodée ?
+    pub fn decoded(&self) -> bool {
+        self.arrived.lock().unwrap().is_some()
+    }
+
+    /// Une image est-elle arrivée il y a moins de 2 s ?
+    pub fn live(&self) -> bool {
+        self.arrived
+            .lock()
+            .unwrap()
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+    }
+
+    /// Du son décodé (stéréo entrelacé).
+    pub fn push_sound(&self, pcm: impl IntoIterator<Item = f32>) {
+        self.sound.lock().unwrap().push(pcm);
+    }
+
+    /// `n` échantillons stéréo (2 × n valeurs) ; du silence tant que la réserve n'est pas pleine.
     pub fn pull(&self, n: usize, out: &mut Vec<f32>) {
-        out.clear();
-        let mut r = self.ring.lock().unwrap();
-        if r.len() > RING_MAX {
-            let drop = r.len() - RATE * 2 / 10;
-            r.drain(..drop);
-        }
-        let take = (2 * n).min(r.len()) & !1;
-        out.extend(r.drain(..take));
-        out.resize(2 * n, 0.0);
+        let mut s = self.sound.lock().unwrap();
+        let before = s.underruns();
+        s.pull(n, out);
+        self.stats.add_underruns(s.underruns() - before);
     }
 }
 
@@ -251,6 +290,7 @@ impl Ingest {
         fmt: Fmt,
         peer: Arc<Peer>,
         tmp: &Path,
+        stats: Arc<Fluidity>,
     ) -> Result<Ingest, String> {
         let mime = peer
             .video_mime
@@ -266,7 +306,7 @@ impl Ingest {
         let a_s = tmp.join(format!("ch{n}-audio.sdp"));
         std::fs::write(&vs, sdp(&[(vp, &mime)])).map_err(|e| e.to_string())?;
         std::fs::write(&a_s, sdp(&[(ap, "audio")])).map_err(|e| e.to_string())?;
-        let feed = Feed::new();
+        let feed = Feed::new(stats);
         let stop = Arc::new(AtomicBool::new(false));
         let mut a = args(&RTP_IN);
         a.extend([
@@ -317,7 +357,7 @@ impl Ingest {
                             last_thumb = Instant::now();
                             *feed.thumb.lock().unwrap() = image::thumb_jpeg(&buf, W, H);
                         }
-                        *feed.frame.lock().unwrap() = Some((Instant::now(), Arc::new(buf)));
+                        feed.push_frame(buf);
                     }
                 })
                 .map_err(|e| e.to_string())?;
@@ -332,17 +372,12 @@ impl Ingest {
                         if stop.load(Ordering::Relaxed) {
                             break;
                         }
-                        let mut r = feed.ring.lock().unwrap();
-                        r.extend(
+                        feed.push_sound(
                             buf.as_chunks::<4>()
                                 .0
                                 .iter()
                                 .map(|b| f32::from_le_bytes(*b)),
                         );
-                        if r.len() > RING_MAX {
-                            let d = r.len() - RING_MAX;
-                            r.drain(..d);
-                        }
                     }
                 })
                 .map_err(|e| e.to_string())?;
@@ -738,15 +773,29 @@ mod tests {
     }
 
     #[test]
-    fn feed_pulls_silence_when_empty() {
-        let f = Feed::new();
+    fn a_feed_counts_what_its_reserves_lose() {
+        let stats = Arc::new(Fluidity::default());
+        let f = Feed::new(stats.clone());
+        assert!(!f.decoded() && !f.live() && f.take_frame().is_none());
+        for k in 0..6u8 {
+            f.push_frame(vec![k]);
+        }
+        assert!(f.decoded() && f.live());
+        // Deux images d'avance au plus : les autres sont jetées, comptées.
+        assert_eq!(f.take_frame().map(|x| x[0]), Some(4));
+        assert_eq!(f.take_frame().map(|x| x[0]), Some(5));
+        assert!(f.take_frame().is_none());
+        assert_eq!(stats.get("skipped"), 4);
+        // Le son : rien tant que la réserve n'est pas pleine, puis une coupure comptée.
         let mut out = Vec::new();
-        f.ring.lock().unwrap().extend([0.5f32; 6]);
-        f.pull(4, &mut out);
-        assert_eq!(out, [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.0, 0.0]);
-        f.ring.lock().unwrap().extend(vec![0.1f32; RING_MAX + 10]);
+        f.push_sound(vec![0.5f32; 2 * 960]);
         f.pull(480, &mut out);
+        assert_eq!(out, vec![0.0; 960]);
+        f.push_sound(vec![0.5f32; 2 * 2_400]);
+        for _ in 0..8 {
+            f.pull(480, &mut out);
+        }
         assert_eq!(out.len(), 960);
-        assert!(f.ring.lock().unwrap().len() < RATE * 2 / 10);
+        assert_eq!(stats.get("underruns"), 1);
     }
 }

@@ -55,6 +55,19 @@ régie (navigateur, derrière le Core) ──► écouteur INTERNE (STRATA_APP_B
   locale (retour, relais Off) passe par `rtc::Out` : SSRC de la piste et numéro de charge de nos
   offres (H.264 102, VP8 96, Opus 111), sinon webrtc-rs le jette (« RTPSender created with no
   ssrcs »).
+- **Cadence (Core ≥ 0.5.153).** Tout est posé à son instant sur l'heure de MXL, jamais « écrire
+  puis dormir » : l'image N dans le grain N (`strata_mxl::Pacer::wait` puis `write_uyvy_at`,
+  `engine::run_video`), le son par blocs de 10 ms à la suite (`pace::AudioPace` puis `write_at`,
+  `engine::run_audio` ; un retard ≤ 200 ms est rattrapé d'un coup, au-delà on repart de maintenant
+  et le trou est écrit en silence). Ce qui vient de l'invité passe par ses réserves de gigue
+  (`jitter`) : deux images d'avance au plus (la plus ancienne à chaque top, sinon la précédente
+  répétée : jamais un grain vide), 60 ms de son (dérive rattrapée un échantillon par bloc, coupure
+  et rafale en fondu). Les fils de cadence (`call-audio`, `call<n>-video`) passent en `SCHED_FIFO`
+  à `STRATA_RT_PRIORITY` (`rt`, sans effet si le Core ne la donne pas ou si c'est refusé) ; ils
+  n'interrogent jamais le Core (le fil `call-plan` le fait pour eux). Compteurs dans l'état de la
+  régie, `channels[].fluidity` : `late`, `holes` (image), `repeated`, `skipped`, `underruns`
+  (invité), `audioLate`, `audioHoles`, `realtime` ; la carte du canal montre « Sortie » quand il y
+  a des trous, des retards ou des coupures de son.
 - **Ce qui ne marche pas se voit.** Chaque canal occupé a `issues` dans l'état de la régie
   (`api::issues`, affichées sur le canal) : liaison média, image de l'invité (réception, décodage),
   retour (source absente ou sans image, MXL), sortie (pas de destination « Call n », refus du
@@ -99,6 +112,7 @@ régie (navigateur, derrière le Core) ──► écouteur INTERNE (STRATA_APP_B
 | `signal.rs` | WebSocket de l'invité (`/j/api/ws?t=`) et de la régie (`/api/ws`) |
 | `rtc.rs` | liens WebRTC (webrtc-rs) |
 | `media.rs`, `channels.rs`, `engine.rs`, `image.rs` | décodeurs/codeurs ffmpeg, moteur son 10 ms, image des canaux |
+| `pace.rs`, `jitter.rs`, `rt.rs` | cadence du son sur l'heure de MXL, réserves de gigue de l'invité (images, son), temps réel des fils de cadence |
 | `outputs.rs` | sorties vers les destinations du Core |
 | `tally.rs` | tally : TSL UMD 3.1/5.0 (UDP) et `POST /api/tally` |
 | `model.rs` | canaux, file, invités, tests, invitations, jetons |
@@ -272,8 +286,11 @@ part seul sur le canal 4), vumètres, tally, Off, enregistrements, retour de dé
 navigateur peut s'y connecter (WebRTC réel). `STRATA_CALL_DEV=1` : utilisateur sans le Core.
 Essais unitaires : affectation des canaux et échanges, connexion automatique (jamais à
 l'antenne), jetons (inconnu, tôt, expiré, révoqué), états des tests, heures et préréglages,
-planification des e-mails, TURN (défi, allocation, refus d'un pair étranger ou d'un port hors
-plage, relais dans les deux sens en TCP, identifiants expirés ou d'une autre invitation).
+planification des e-mails, cadence sur une horloge simulée (10 minutes à 25p, 50p, 29,97p et
+59,94p avec un réveil à ± 2 ms : ni grain vide ni grain répété ; son continu, arrêts rattrapés),
+réserves de gigue (conversion de cadence, dérive, coupure réseau sans clic), TURN (défi,
+allocation, refus d'un pair étranger ou d'un port hors plage, relais dans les deux sens en TCP,
+identifiants expirés ou d'une autre invitation).
 
 Essai par un vrai Core (`core.js`) : Core local (`strata-core --bind 127.0.0.1:8080`, Call
 dans `apps/call/` et actif, sans `[run]`), Call en démo avec son port HTTPS occupé et sans repli :
@@ -286,7 +303,9 @@ dans `apps/call/` avec `[run]` (lancé par le Core), une mire active, une destin
 sur le canal 1 ; image reçue, retour image et son reçus par l'invité (stats WebRTC), sortie vers
 la destination. Le Core en HTTPS sur 443 reproduit « port 443 pris » (Call part sur 8443).
 
-**Non testable ici** : Internet et les NAT réels, les vrais flux ST 2110 et les destinations
+**Non testable ici** : la bibliothèque MXL (`strata_mxl::Pacer` et les écritures `write_*_at`
+ne tournent qu'avec `libmxl` : leur arithmétique est rejouée dans les essais), la priorité temps
+réel sous le Core, Internet et les NAT réels, les vrais flux ST 2110 et les destinations
 SDI/2110/NDI du Core, l'envoi SMTP réel, Let's Encrypt, un tally de
 mélangeur réel, les conducteurs MOS d'un vrai Core/Newsroom, les vrais téléphones (zoom,
 exposition, lampe), l'enregistrement Off réel par ffmpeg.

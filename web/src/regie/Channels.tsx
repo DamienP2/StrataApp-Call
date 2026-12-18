@@ -79,6 +79,18 @@ export function netLine(g: Guest): string {
   return parts.join(' · ');
 }
 
+/** Ce que la sortie du canal a manqué (rien si tout est passé). */
+export function fluidLine(f?: Channel['fluidity']): string {
+  if (!f) return '';
+  const parts: string[] = [];
+  const holes = f.holes + f.audioHoles;
+  const late = f.late + f.audioLate;
+  if (holes) parts.push(`${holes} trous`);
+  if (late) parts.push(`${late} retards`);
+  if (f.underruns) parts.push(`${f.underruns} son`);
+  return parts.join(' · ');
+}
+
 function Tally({ t }: { t: Channel['tally'] }) {
   if (t === 'pgm') return <span className="cl-tl pgm">ANTENNE</span>;
   if (t === 'pvw') return <span className="cl-tl pvw">PRÉVISU</span>;
@@ -360,6 +372,7 @@ function ChannelCard({
     );
   }
   const net = netLine(g);
+  const fluid = fluidLine(c.fluidity);
   return (
     <div className={`cl-ch ${over ? 'over' : ''}`} {...dropProps}>
       <div className="cl-hd">
@@ -460,6 +473,12 @@ function ChannelCard({
             <>
               <dt>Réseau</dt>
               <dd className="cl-mono cl-t2 cl-small">{net}</dd>
+            </>
+          )}
+          {fluid && (
+            <>
+              <dt>Sortie</dt>
+              <dd className="cl-mono cl-t2 cl-small">{fluid}</dd>
             </>
           )}
         </dl>

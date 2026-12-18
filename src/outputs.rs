@@ -14,9 +14,7 @@ use std::{
 
 use serde_json::{json, Value};
 
-use crate::{
-    config::Settings, core::destination_for, engine::channel_flow, model::CHANNELS, App,
-};
+use crate::{config::Settings, core::destination_for, engine::channel_flow, model::CHANNELS, App};
 
 #[derive(Default)]
 pub struct Outputs {

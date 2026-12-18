@@ -1,4 +1,4 @@
-# Copie de crates/strata-mxl du Core, au commit 42bca8d1f27f6d7d55b7d6dd0bba33aead3c16f0.
+# Copie de crates/strata-mxl du Core, au commit d47e5b593f7976fb969624a43ed5f4951c8b251c.
 # Le dépôt du Core est privé : le build ne peut pas y prendre ce crate. Voir vendor/README.md.
 [package]
 name = "strata-mxl"

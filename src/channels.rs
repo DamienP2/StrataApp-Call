@@ -91,10 +91,7 @@ impl Media {
             ret_error: c.ret_error.clone(),
             since: c.ingest.as_ref().map(|i| i.since),
             ret_since: c.ret.as_ref().map(|r| r.since),
-            decoded: c
-                .ingest
-                .as_ref()
-                .is_some_and(|i| i.feed.frame.lock().unwrap().is_some()),
+            decoded: c.ingest.as_ref().is_some_and(|i| i.feed.decoded()),
             decoder: c.ingest.as_ref().and_then(|i| i.decoder_error()),
         }
     }
@@ -177,7 +174,14 @@ impl Media {
                 let old = self.chans.lock().unwrap()[i].ingest.take();
                 drop(old);
                 if let (Some(g), Some(p)) = (&want, &peer) {
-                    match Ingest::start(n, g, fmt, p.clone(), &app.tmp_dir()) {
+                    match Ingest::start(
+                        n,
+                        g,
+                        fmt,
+                        p.clone(),
+                        &app.tmp_dir(),
+                        app.fluidity.channel(n),
+                    ) {
                         Ok(ing) => {
                             let mut c = self.chans.lock().unwrap();
                             c[i].ingest = Some(ing);

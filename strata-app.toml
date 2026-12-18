@@ -1,13 +1,13 @@
 id = "call"
 name = "Strata Call"
-version = "0.1.2"
+version = "0.1.5"
 icon = "phone"
 port = 8107
 access = "/strata/access"
 settings = "/strata/settings"
 
 [requires]
-core = ">=0.5.140, <1"
+core = ">=0.5.153, <1"
 
 [run]
 command = "bin/strata-call"

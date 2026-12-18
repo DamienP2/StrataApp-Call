@@ -134,9 +134,10 @@ pub fn snapshot(app: &App) -> Value {
                 "output": crate::outputs::label(app, n),
                 "ret": ret, "retAudio": ret_audio, "mx": mx,
                 "awaited": b.awaited(n).map(|g| g.name.clone()),
-                "live": app.demo.is_some() || app.media.feed(n).and_then(|f| f.frame.lock().unwrap().as_ref().map(|x| x.0.elapsed().as_secs() < 2)).unwrap_or(false),
+                "live": app.demo.is_some() || app.media.feed(n).is_some_and(|f| f.live()),
                 "retLive": app.demo.is_some() || app.media.return_live(n),
                 "issues": b.on(n).map(|g| issues(app, n, g, &sources, sources_err.as_deref())).unwrap_or_default(),
+                "fluidity": app.fluidity.view(n),
             })
         })
         .collect();

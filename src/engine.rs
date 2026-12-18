@@ -1,5 +1,12 @@
 //! Le moteur : le son toutes les 10 ms, l'image de chaque canal à la cadence des sorties.
 //!
+//! - Tout est posé à son instant sur l'heure de MXL : l'image N dans le grain N
+//!   (`strata_mxl::Pacer` puis `write_uyvy_at`), le son bloc après bloc à la suite
+//!   (`pace::AudioPace` puis `write_at`). Jamais « écrire puis dormir une période ».
+//! - Ce qui vient de l'invité passe par ses réserves de gigue (`jitter`) : la sortie ne dépend
+//!   pas du rythme du réseau.
+//! - Les fils de cadence (un par image de canal, un pour le son) tournent en temps réel quand le
+//!   Core le permet (`rt`) ; ce qui interroge le Core (les plans, MXL) est fait par un autre fil.
 //! - Chaque canal écrit ses flux MXL `call/<n>` (image) et `call/<n>/audio` (le micro de
 //!   l'invité, gain et coupure appliqués) ; le Core les envoie vers la destination réglée (flux
 //!   ST 2110 « Call n »…). Sans invité : du noir et du silence.
@@ -7,19 +14,102 @@
 //! - Ce que l'invité entend : le son du retour (celui de la source vidéo, ou un son réglé) et,
 //!   par-dessus, l'intercom (le port de la matrice, ou la régie qui parle dans Call).
 //! - La régie qui écoute (mode Intégré) reçoit le micro des invités écoutés.
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
-use strata_mxl::{AudioReader, AudioWriter, Mxl, Uuid, Video, VideoWriter};
+use strata_mxl::{AudioReader, AudioWriter, Mxl, Pacer, Uuid, Video, VideoWriter};
 
 use crate::{
     image,
     media::{Feed, H, W},
     model::CHANNELS,
-    App,
+    pace::{AudioPace, Turn, RATE},
+    rt, App,
 };
+
+/// Les compteurs de fluidité d'un canal, cumulés depuis le lancement.
+#[derive(Default)]
+pub struct Fluidity {
+    /// Images posées plus d'une image après leur instant ; pour le son : blocs écrits en retard.
+    late: AtomicU64,
+    /// Tops de la sortie sans image nouvelle de l'invité (la précédente répétée).
+    repeated: AtomicU64,
+    /// Images de l'invité jetées sans être montrées.
+    skipped: AtomicU64,
+    /// Grains laissés vides ; pour le son : fois où l'écriture est repartie de maintenant.
+    holes: AtomicU64,
+    /// Fois où la réserve de son de l'invité s'est vidée.
+    underruns: AtomicU64,
+    /// Le fil de cadence tourne en temps réel.
+    realtime: AtomicBool,
+}
+
+impl Fluidity {
+    pub fn add_skipped(&self, n: u64) {
+        self.skipped.fetch_add(n, Ordering::Relaxed);
+    }
+
+    pub fn add_underruns(&self, n: u64) {
+        self.underruns.fetch_add(n, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub fn get(&self, what: &str) -> u64 {
+        match what {
+            "late" => &self.late,
+            "repeated" => &self.repeated,
+            "skipped" => &self.skipped,
+            "holes" => &self.holes,
+            _ => &self.underruns,
+        }
+        .load(Ordering::Relaxed)
+    }
+}
+
+/// Les compteurs de chaque canal (image, réserves de l'invité) et ceux du son.
+pub struct Meters {
+    channels: Vec<Arc<Fluidity>>,
+    pub audio: Fluidity,
+}
+
+impl Default for Meters {
+    fn default() -> Self {
+        Meters {
+            channels: (0..CHANNELS).map(|_| Arc::default()).collect(),
+            audio: Fluidity::default(),
+        }
+    }
+}
+
+impl Meters {
+    pub fn channel(&self, n: u8) -> Arc<Fluidity> {
+        self.channels[(n as usize).clamp(1, CHANNELS) - 1].clone()
+    }
+
+    /// Les compteurs du canal `n`, pour l'état de la régie : son image (`late`, `holes`), ce
+    /// qui vient de l'invité (`repeated`, `skipped`, `underruns`), le son écrit (`audioLate`,
+    /// `audioHoles`, commun aux canaux), et si ses fils de cadence tournent en temps réel.
+    pub fn view(&self, n: u8) -> Value {
+        let (c, a) = (self.channel(n), &self.audio);
+        let get = |x: &AtomicU64| x.load(Ordering::Relaxed);
+        json!({
+            "late": get(&c.late),
+            "repeated": get(&c.repeated),
+            "skipped": get(&c.skipped),
+            "holes": get(&c.holes),
+            "underruns": get(&c.underruns),
+            "audioLate": get(&a.late),
+            "audioHoles": get(&a.holes),
+            "realtime": c.realtime.load(Ordering::Relaxed) && a.realtime.load(Ordering::Relaxed),
+        })
+    }
+}
 
 /// 10 ms à 48 kHz.
 pub const FRAME: usize = 480;
@@ -166,8 +256,9 @@ struct Plan {
 }
 
 impl Flows {
-    fn sync(&mut self, app: &App, mxl: Option<&Mxl>, plans: &[Plan]) {
-        let Some(mxl) = mxl else {
+    fn sync(&mut self, p: &Planned) {
+        let plans = &p.plans;
+        let Some(mxl) = p.mxl.as_deref() else {
             self.ins.clear();
             self.outs.clear();
             return;
@@ -190,7 +281,7 @@ impl Flows {
                 .check(mxl);
         }
         // Écrits : le son de chaque canal (stéréo), la matrice (autant de canaux que son flux).
-        let flows = app.core.audio_flows();
+        let flows = &p.flows;
         let mut outs: HashMap<String, usize> = HashMap::new();
         for n in 1..=CHANNELS as u8 {
             outs.insert(format!("{}/audio", channel_flow(n)), 2);
@@ -274,42 +365,105 @@ fn plans(app: &App) -> Vec<Plan> {
         .collect()
 }
 
-/// Le son, toutes les 10 ms, tant que Call tourne.
+/// Ce que le son lit dans le Core, revu chaque seconde par un autre fil que le sien (une
+/// requête au Core peut attendre plusieurs secondes : jamais dans un fil de cadence).
+struct Planned {
+    mxl: Option<Arc<Mxl>>,
+    plans: Vec<Plan>,
+    flows: Vec<crate::core::AudioFlow>,
+}
+
+impl Default for Planned {
+    fn default() -> Self {
+        Planned {
+            mxl: None,
+            plans: vec![Plan::default(); CHANNELS],
+            flows: Vec::new(),
+        }
+    }
+}
+
+fn planner(app: Arc<App>, out: Arc<Mutex<Arc<Planned>>>) {
+    loop {
+        let p = Planned {
+            mxl: app.mxl(),
+            plans: plans(&app),
+            flows: app.core.audio_flows(),
+        };
+        *out.lock().unwrap() = Arc::new(p);
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// L'échantillon de l'instant `ns`.
+fn sample_at(ns: u64) -> u64 {
+    (ns as u128 * RATE as u128 / 1_000_000_000) as u64
+}
+
+/// Le son, par blocs de 10 ms à la suite sur l'heure de MXL, tant que Call tourne.
 pub fn run_audio(app: Arc<App>) {
+    let planned: Arc<Mutex<Arc<Planned>>> = Arc::default();
+    {
+        let (a, p) = (app.clone(), planned.clone());
+        std::thread::Builder::new()
+            .name("call-plan".into())
+            .spawn(move || planner(a, p))
+            .expect("plan thread");
+    }
+    let stats = &app.fluidity.audio;
+    stats
+        .realtime
+        .store(rt::realtime("Call audio"), Ordering::Relaxed);
     let mut flows = Flows::default();
-    let mut plan: Vec<Plan> = vec![Plan::default(); CHANNELS];
-    let mut next = Instant::now();
+    let mut plan: Arc<Planned> = Arc::default();
+    let mut pace = AudioPace::new(FRAME as u64, 0);
+    let started = rt::mono_ns();
+    let mut on_mxl = false;
     let mut tick: u64 = 0;
     let mut peaks = [0f32; CHANNELS];
     let mut talk_hold = [0u32; CHANNELS];
     let mut mic = Vec::new();
+    let mut gains: Vec<(f32, bool)> = vec![(1.0, false); CHANNELS];
     loop {
-        next += Duration::from_millis(10);
-        let now = Instant::now();
-        if now > next + Duration::from_millis(50) {
-            next = now;
-        } else if next > now {
-            std::thread::sleep(next - now);
+        // L'heure : celle de MXL (les blocs sont posés à leur instant) ; sans MXL, l'horloge
+        // monotone.
+        if plan.mxl.is_some() != on_mxl {
+            on_mxl = plan.mxl.is_some();
+            pace.reset();
         }
+        let now = match &plan.mxl {
+            Some(m) => sample_at(m.now_ns()),
+            None => sample_at(rt::mono_ns() - started),
+        };
+        let (start, gap) = match pace.turn(now) {
+            Turn::Wait(d) => {
+                rt::sleep(d);
+                continue;
+            }
+            Turn::Write { start, silence } => (start, silence),
+        };
         tick += 1;
         if tick % 100 == 1 {
-            plan = plans(&app);
-            let mxl = app.mxl();
-            flows.sync(&app, mxl.as_deref(), &plan);
+            let p = planned.lock().unwrap().clone();
+            if !Arc::ptr_eq(&p, &plan) {
+                plan = p;
+                flows.sync(&plan);
+            }
         }
+        stats.late.store(pace.late(), Ordering::Relaxed);
+        stats.holes.store(pace.holes(), Ordering::Relaxed);
         if app.demo.is_some() {
             continue;
         }
+        let plan = &plan.plans;
         let s = app.settings();
-        let (gains, rt) = {
-            let b = app.hub.board.lock().unwrap();
-            let gains: Vec<(f32, bool)> = b
-                .channels
-                .iter()
-                .map(|c| (db_to_lin(c.gain), c.mute))
-                .collect();
-            (gains, app.media.snapshot())
-        };
+        // La régie (qui tient ce verrou le temps de décrire son état) ne retarde pas le son.
+        if let Ok(b) = app.hub.board.try_lock() {
+            for (g, c) in gains.iter_mut().zip(&b.channels) {
+                *g = (db_to_lin(c.gain), c.mute);
+            }
+        }
+        let rt = app.media.snapshot();
         for f in flows.ins.values_mut() {
             f.read();
         }
@@ -417,8 +571,16 @@ pub fn run_audio(app: Arc<App>) {
                 }
             }
         }
+        // Chaque bloc à son instant, à la suite du précédent ; un trou (le fil arrêté trop
+        // longtemps) est d'abord écrit en silence.
         for (name, o) in flows.outs.iter_mut() {
-            if let Err(e) = o.writer.write_interleaved(&o.buf) {
+            let filled = if gap > 0 {
+                let quiet = vec![0f32; gap as usize * o.channels];
+                o.writer.write_at(start - gap, &quiet)
+            } else {
+                Ok(())
+            };
+            if let Err(e) = filled.and_then(|_| o.writer.write_at(start, &o.buf)) {
                 if tick.is_multiple_of(500) {
                     tracing::warn!("WARN {name}: {e}");
                 }
@@ -431,24 +593,67 @@ pub fn run_audio(app: Arc<App>) {
     }
 }
 
-/// L'image d'un canal, à la cadence des sorties : la dernière image de l'invité (tenue 1 s), sinon
-/// du noir.
+/// L'image de l'invité à montrer à chaque top de la sortie : la plus ancienne de sa réserve,
+/// sinon la précédente (tenue 1 s), sinon du noir. Jamais rien : chaque grain est écrit.
+#[derive(Default)]
+struct Shown {
+    feed: Option<Arc<Feed>>,
+    last: Option<(Instant, Arc<Vec<u8>>)>,
+}
+
+impl Shown {
+    fn pick(&mut self, feed: Option<Arc<Feed>>, stats: &Fluidity) -> Option<Arc<Vec<u8>>> {
+        let same = match (&self.feed, &feed) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            // Un autre invité : pas l'image du précédent.
+            self.feed = feed;
+            self.last = None;
+        }
+        if let Some(f) = self.feed.as_ref().and_then(|f| f.take_frame()) {
+            self.last = Some((Instant::now(), f.clone()));
+            return Some(f);
+        }
+        let (t, f) = self.last.as_ref()?;
+        if t.elapsed() >= Duration::from_secs(1) {
+            self.last = None;
+            return None;
+        }
+        stats.repeated.fetch_add(1, Ordering::Relaxed);
+        Some(f.clone())
+    }
+}
+
+/// L'image d'un canal : à chaque grain de la sortie, à son instant (`strata_mxl::Pacer`), une
+/// image de l'invité (`Shown`) ou du noir.
 pub fn run_video(app: Arc<App>, n: u8) {
+    let stats = app.fluidity.channel(n);
+    stats
+        .realtime
+        .store(rt::realtime(&format!("Call {n} video")), Ordering::Relaxed);
     let black = Arc::new(image::black(W, H));
-    let mut writer: Option<(VideoWriter, (u32, u32))> = None;
+    let mut writer: Option<(VideoWriter, (u32, u32), Arc<Mxl>)> = None;
+    let mut pace = Pacer::new();
+    let mut shown = Shown::default();
     let mut failed = false;
+    // Ce que l'écrivain a déjà compté (trous, images jetées), et ses échecs d'affilée.
+    let (mut holes, mut dropped, mut errors) = (0u64, 0u64, 0u32);
     loop {
         let rate = app.settings().rate();
-        let period = Duration::from_secs_f64(rate.1 as f64 / rate.0 as f64);
-        let Some(mxl) = app.mxl().filter(|_| app.demo.is_none()) else {
-            writer = None;
-            std::thread::sleep(Duration::from_secs(1));
-            continue;
-        };
-        if writer.as_ref().is_some_and(|w| w.1 != rate) {
+        if writer.as_ref().is_some_and(|w| w.1 != rate) || errors >= 100 {
             writer = None;
         }
         if writer.is_none() {
+            (holes, dropped, errors) = (0, 0, 0);
+            pace = Pacer::new();
+            // `app.mxl()` peut interroger le Core : seulement tant qu'il n'y a pas d'écrivain.
+            let Some(mxl) = app.mxl().filter(|_| app.demo.is_none()) else {
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            };
             let id = strata_mxl::flow_id(&channel_flow(n));
             match mxl.video_writer(
                 id,
@@ -462,7 +667,7 @@ pub fn run_video(app: Arc<App>, n: u8) {
             ) {
                 Ok(w) => {
                     failed = false;
-                    writer = Some((w, rate));
+                    writer = Some((w, rate, mxl));
                 }
                 Err(e) => {
                     if !failed {
@@ -474,20 +679,30 @@ pub fn run_video(app: Arc<App>, n: u8) {
                 }
             }
         }
-        let feed: Option<Arc<Feed>> = app.media.feed(n);
-        let frame = feed
-            .and_then(|f| f.frame.lock().unwrap().clone())
-            .filter(|(t, _)| t.elapsed() < Duration::from_secs(1))
-            .map(|(_, f)| f)
+        let Some((w, _, mxl)) = writer.as_mut() else {
+            continue;
+        };
+        // Le grain de cette image, attendu à son instant.
+        let at = pace.wait(w);
+        let period = 1_000_000_000 * rate.1.max(1) as u64 / rate.0.max(1) as u64;
+        if mxl.now_ns().saturating_sub(w.time_of(at)) > period {
+            stats.late.fetch_add(1, Ordering::Relaxed);
+        }
+        let frame = shown
+            .pick(app.media.feed(n), &stats)
             .unwrap_or_else(|| black.clone());
-        if let Some((w, _)) = writer.as_mut() {
-            if w.ahead() <= 1 {
-                if let Err(e) = w.write_uyvy(&frame, W * 2) {
-                    tracing::debug!("Call {n}: {e}");
-                }
+        match w.write_uyvy_at(&frame, W * 2, at) {
+            Ok(_) => errors = 0,
+            Err(e) => {
+                errors += 1;
+                tracing::debug!("Call {n}: {e}");
             }
         }
-        std::thread::sleep(period);
+        // Les grains restés vides (le fil plus de deux images en retard) et les images que
+        // l'écrivain a refusées (posées en avance sur leur instant).
+        stats.holes.fetch_add(w.holes() - holes, Ordering::Relaxed);
+        stats.add_skipped(w.dropped() - dropped);
+        (holes, dropped) = (w.holes(), w.dropped());
     }
 }
 
@@ -501,6 +716,196 @@ pub struct Rt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pace::tests::Rng;
+    use strata_mxl::{grain_at, sync::place};
+
+    /// L'instant (ns) du début du grain `index` (`VideoWriter::time_of`).
+    fn time_of(index: u64, rate: (u64, u64)) -> u64 {
+        (index as u128 * 1_000_000_000 * rate.1 as u128).div_ceil(rate.0 as u128) as u64
+    }
+
+    /// Le fil d'image de `run_video` sur une horloge simulée. `strata_mxl::Pacer` et
+    /// `VideoWriter` demandent la bibliothèque MXL : leur arithmétique est rejouée ici pas pour
+    /// pas (`Pacer::wait`, `VideoWriter::place_at`), avec les vrais `grain_at` et `place`.
+    struct Sim {
+        rate: (u64, u64),
+        now: u64,
+        /// `Pacer` : le prochain grain, les grains sautés.
+        at: Option<u64>,
+        skipped: u64,
+        /// `VideoWriter` : le dernier grain écrit, les trous, les images refusées.
+        last: Option<u64>,
+        holes: u64,
+        dropped: u64,
+        written: Vec<u64>,
+        late: u64,
+    }
+
+    impl Sim {
+        fn new(rate: (u64, u64)) -> Sim {
+            Sim {
+                rate,
+                now: 1_765_000_000_123_456_789,
+                at: None,
+                skipped: 0,
+                last: None,
+                holes: 0,
+                dropped: 0,
+                written: Vec::new(),
+                late: 0,
+            }
+        }
+
+        /// `Pacer::wait`, le réveil à `wake` ns de l'échéance (avant ou après).
+        fn wait(&mut self, wake: i64) -> u64 {
+            let index_at = |ns| grain_at(ns, self.rate, false);
+            let mut at = self.at.unwrap_or_else(|| index_at(self.now) + 1);
+            if time_of(at, self.rate) > self.now + 1_000_000_000 {
+                at = index_at(self.now) + 1;
+            }
+            let due = time_of(at, self.rate);
+            if due > self.now {
+                self.now = (due as i64 + wake) as u64;
+            } else if index_at(self.now) > at + 2 {
+                self.skipped += index_at(self.now) - at;
+                at = index_at(self.now);
+            }
+            self.at = Some(at + 1);
+            at
+        }
+
+        /// `write_uyvy_at` (son placement), puis le travail du tour (`work` ns).
+        fn write(&mut self, at: u64, work: u64) {
+            let period = 1_000_000_000 * self.rate.1 / self.rate.0;
+            if self.now.saturating_sub(time_of(at, self.rate)) > period {
+                self.late += 1;
+            }
+            match place(self.last, at, 1, 10 * self.rate.0 / self.rate.1) {
+                Some(i) => {
+                    if let Some(l) = self.last.filter(|l| i > l + 1) {
+                        self.holes += i - l - 1;
+                    }
+                    self.last = Some(i);
+                    self.written.push(i);
+                }
+                None => self.dropped += 1,
+            }
+            self.now += work;
+        }
+    }
+
+    const RATES: [(u64, u64); 4] = [(25, 1), (50, 1), (30000, 1001), (60000, 1001)];
+
+    /// Dix minutes à 25p, 50p, 29,97p et 59,94p, le réveil à ± 2 ms de chaque échéance et 1 à
+    /// 3 ms de travail par image : chaque grain est écrit une fois, dans l'ordre, sans trou.
+    #[test]
+    fn ten_minutes_on_the_grid_leave_no_empty_and_no_repeated_grain() {
+        for rate in RATES {
+            let mut rng = Rng(0x9E37_79B9 ^ rate.0);
+            let mut sim = Sim::new(rate);
+            let frames = 600 * rate.0 / rate.1;
+            for _ in 0..frames {
+                let at = sim.wait(rng.around(2e6) as i64);
+                sim.write(at, 1_000_000 + (rng.unit() * 2e6) as u64);
+            }
+            assert_eq!(sim.written.len() as u64, frames, "{rate:?}");
+            assert!(sim.written.windows(2).all(|w| w[1] == w[0] + 1), "{rate:?}");
+            assert_eq!(
+                (sim.holes, sim.dropped, sim.skipped, sim.late),
+                (0, 0, 0, 0),
+                "{rate:?}"
+            );
+            // Toujours dans le grain de son instant, à la gigue du réveil près : jamais plus
+            // d'un grain d'écart avec celui de maintenant.
+            let now = grain_at(sim.now, rate, false);
+            assert!(
+                now.abs_diff(sim.written[sim.written.len() - 1]) <= 1,
+                "{rate:?}"
+            );
+        }
+    }
+
+    /// L'ancienne boucle (`write_uyvy` à l'arrivée, puis `sleep(période)`) : un tour dure la
+    /// période plus le travail, et un grain reste vide à chaque fois que ce retard cumulé fait
+    /// une période. À 25p : environ un par seconde.
+    #[test]
+    fn the_old_write_then_sleep_loop_left_empty_grains() {
+        for (rate, least) in [((25u64, 1u64), 300u64), ((50, 1), 1_200)] {
+            let mut rng = Rng(0x2545_F491 ^ rate.0);
+            let period = 1_000_000_000 * rate.1 / rate.0;
+            let (mut now, mut last, mut holes) = (1_765_000_000_123_456_789u64, None::<u64>, 0);
+            let end = now + 600 * 1_000_000_000;
+            while now < end {
+                let i = grain_at(now, rate, false);
+                if last.is_none_or(|l: u64| l as i64 - i as i64 <= 1) {
+                    let index = match last {
+                        Some(l) if i <= l => l + 1,
+                        _ => i,
+                    };
+                    holes += last.map_or(0, |l| index - l - 1);
+                    last = Some(index);
+                }
+                now += period + 1_000_000 + (rng.unit() * 1e6) as u64;
+            }
+            assert!(holes >= least, "{rate:?}: {holes}");
+        }
+    }
+
+    /// Un arrêt du fil de moins de trois images se rattrape (les images en retard sont posées à
+    /// la suite, chacune dans son grain) ; au-delà, les grains passés restent vides, comptés.
+    #[test]
+    fn a_stall_is_caught_up_within_three_frames_and_counted_beyond() {
+        for rate in RATES {
+            let period = 1_000_000_000 * rate.1 / rate.0;
+            let mut sim = Sim::new(rate);
+            for k in 0..2_000u64 {
+                let at = sim.wait(0);
+                // Tous les 500 tours : le fil arrêté 2,6 périodes.
+                let stall = k % 500 == 250;
+                sim.write(at, if stall { period * 26 / 10 } else { 1_000_000 });
+            }
+            assert_eq!((sim.holes, sim.dropped, sim.skipped), (0, 0, 0), "{rate:?}");
+            assert!(sim.written.windows(2).all(|w| w[1] == w[0] + 1));
+            assert_eq!(sim.late, 4, "{rate:?}");
+            // 6,5 périodes d'arrêt : cinq grains passés restent vides, une fois, et l'écriture
+            // est de nouveau dans le grain de maintenant.
+            let mut sim = Sim::new(rate);
+            for k in 0..2_000u64 {
+                let at = sim.wait(0);
+                sim.write(at, if k == 999 { period * 13 / 2 } else { 1_000_000 });
+            }
+            assert_eq!((sim.holes, sim.skipped, sim.dropped), (5, 5, 0), "{rate:?}");
+            let now = grain_at(sim.now, rate, false);
+            assert!(
+                now.abs_diff(sim.written[sim.written.len() - 1]) <= 1,
+                "{rate:?}"
+            );
+        }
+    }
+
+    /// Un canal avec un invité écrit une image à chaque top, quoi qu'il arrive du réseau : la
+    /// nouvelle, sinon la précédente (comptée), et pas celle d'un autre invité.
+    #[test]
+    fn every_tick_has_a_picture_while_the_guest_sends() {
+        let stats = Arc::new(Fluidity::default());
+        let feed = Feed::new(stats.clone());
+        let mut shown = Shown::default();
+        assert!(shown.pick(None, &stats).is_none());
+        assert!(shown.pick(Some(feed.clone()), &stats).is_none());
+        feed.push_frame(vec![1]);
+        feed.push_frame(vec![2]);
+        let seen: Vec<u8> = (0..5)
+            .map(|_| shown.pick(Some(feed.clone()), &stats).unwrap()[0])
+            .collect();
+        assert_eq!(seen, [1, 2, 2, 2, 2]);
+        assert_eq!(stats.get("repeated"), 3);
+        // Un autre invité sur le canal : du noir jusqu'à sa première image.
+        let other = Feed::new(stats.clone());
+        assert!(shown.pick(Some(other.clone()), &stats).is_none());
+        other.push_frame(vec![9]);
+        assert_eq!(shown.pick(Some(other), &stats).unwrap()[0], 9);
+        assert_eq!(stats.get("repeated"), 3);
+    }
 
     #[test]
     fn audio_helpers() {
