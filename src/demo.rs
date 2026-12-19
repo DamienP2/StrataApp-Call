@@ -449,7 +449,7 @@ impl Demo {
         (
             Some(ret),
             Some(audio),
-            (!builtin).then(|| format!("Call {n}")),
+            (!builtin).then(|| "Intercom".to_string()),
         )
     }
 

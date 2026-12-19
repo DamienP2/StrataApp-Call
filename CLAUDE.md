@@ -18,6 +18,15 @@ régie (navigateur, derrière le Core) ──► écouteur INTERNE (STRATA_APP_B
                                                              └─► destination du Core « Call n »
 ```
 
+**Flux : seulement dans le Routage du Core.** Call ne propose aucun choix de source ni de
+destination. Entrées (`/strata/inputs`) : `<n>` (image du retour), `a<n>` (son du retour) et, en
+mode Matrice, `mx` (la matrice ; chaque canal y entend sa voie `mx_rx_ch`). Sorties
+(`/strata/outputs`) : les canaux `1`…`4` et, en mode Matrice, `mx` (`call/matrix/audio` : le
+micro de chaque invité sur sa voie `mx_tx_ch`, mélangés s'ils partagent une voie ; autant de
+voies que la dernière réglée, ou que le flux ST 2110 son relié). La régie montre chaque source en
+lecture, un lien vers son port (`<Core>/reglages/flux/gestion/sorties/plugins#in:call/<entrée>`,
+qui mène au Routage). Seuls les numéros de voie restent dans Réglages › Call › Intercom.
+
 - **Deux écouteurs.** L'interne (`STRATA_APP_BIND`, 127.0.0.1:8107 par défaut) : la régie, le
   Core, l'API interne. Le public (`publicBind`:`httpsPort`, HTTPS obligatoire) : seulement la page
   des invités, leur signalisation et le relais TURN. Aucune route publique vers la régie, le Core,
@@ -74,7 +83,7 @@ régie (navigateur, derrière le Core) ──► écouteur INTERNE (STRATA_APP_B
   Core). Les erreurs de ffmpeg vont au journal (les premières en WARN). Les erreurs d'API de la
   régie sont en français (`Cet invité n'est plus connecté`, `Droit manquant : …`).
 - **Sources du Core** (`core::sources_checked`) : la dernière liste lue reste si le Core ne répond
-  pas, avec l'erreur (montrée en tête de Réglages › Call › Canaux et sur le canal). Les flux de
+  pas, avec l'erreur (montrée sur le canal). Les flux de
   Call lui-même (`call/<n>`, que le Core liste comme une source « Strata », voir plus bas) et les
   sources envoyées (`way: out`) ne sont jamais proposés en retour.
 - **ICE.** webrtc-rs 0.21 ignore `nat_1to1` : les candidats « host » sont réécrits avec l'IP
@@ -113,7 +122,7 @@ régie (navigateur, derrière le Core) ──► écouteur INTERNE (STRATA_APP_B
 | `rtc.rs` | liens WebRTC (webrtc-rs) |
 | `media.rs`, `channels.rs`, `engine.rs`, `image.rs` | décodeurs/codeurs ffmpeg, moteur son 10 ms, image des canaux |
 | `pace.rs`, `jitter.rs`, `rt.rs` | cadence du son sur l'heure de MXL, réserves de gigue de l'invité (images, son), temps réel des fils de cadence |
-| `outputs.rs` | sorties vers les destinations du Core |
+| `outputs.rs` | sorties (canaux, matrice) vers les destinations du Core |
 | `tally.rs` | tally : TSL UMD 3.1/5.0 (UDP) et `POST /api/tally` |
 | `model.rs` | canaux, file, invités, tests, invitations, jetons |
 | `invites.rs` | invitations : heures, préréglages, état, envoi planifié |
@@ -121,7 +130,7 @@ régie (navigateur, derrière le Core) ──► écouteur INTERNE (STRATA_APP_B
 | `mos.rs` | fournisseur de contenus MOS |
 | `mail.rs` | e-mail d'invitation (SMTP de Call) |
 | `off.rs` | Off : relais journaliste ↔ invité, enregistrement |
-| `strata.rs`, `config.rs` | réglages décrits pour le Core (une carte par canal, clés `ch<n>Output`, `ch<n>RetVideo`, `ch<n>RetAudio`, `ch<n>Tsl`, `ch<n>MxRx`…), `settings.json` |
+| `strata.rs`, `config.rs` | réglages décrits pour le Core (une carte par canal, clés `ch<n>Tsl`, `ch<n>MxRxCh`, `ch<n>MxTxCh`), entrées (`/strata/inputs`), `settings.json` |
 | `demo.rs` | mode démo |
 | `web/src/regie` | la régie (React, @strata/ui) |
 | `web/src/guest` | la page invité (React, sans @strata/ui, autonome) |
@@ -299,7 +308,7 @@ fait le test et part seul sur le canal voulu ; la régie sans session est renvoy
 
 Parcours complet hors démo (`place.js`) : le Core installé depuis sa release (pour MXL), Call
 dans `apps/call/` avec `[run]` (lancé par le Core), une mire active, une destination réseau
-« Call 1 » (UDP) : Réglages › Call › Canaux (choix du retour), invité sans compte, test, glissé
+« Call 1 » (UDP) : le retour relié par l'API du Routage (`/api/apps/call/inputs`), invité sans compte, test, glissé
 sur le canal 1 ; image reçue, retour image et son reçus par l'invité (stats WebRTC), sortie vers
 la destination. Le Core en HTTPS sur 443 reproduit « port 443 pris » (Call part sur 8443).
 

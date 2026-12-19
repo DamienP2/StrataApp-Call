@@ -18,11 +18,13 @@ pub struct ChannelCfg {
     /// Le son du retour : vide = intégré (le son de la source vidéo, N-1 déjà dedans), sinon le
     /// nom MXL d'un son (`2110/<flux>`, un son d'une source).
     pub ret_audio: String,
-    /// Matrice → invité : le flux son et son canal (1…).
+    /// Le flux son de la matrice d'avant l'entrée « Matrice » (lu une fois, repris par
+    /// `Settings::matrix_in`).
+    #[serde(skip_serializing)]
     pub mx_rx: String,
+    /// Matrice → invité : la voie (1…) de l'entrée « Matrice » que l'invité entend.
     pub mx_rx_ch: u32,
-    /// Invité → matrice.
-    pub mx_tx: String,
+    /// Invité → matrice : la voie (1…) de la sortie « Matrice » où part son micro.
     pub mx_tx_ch: u32,
     /// L'index TSL du canal (0 : aucun).
     pub tsl: u32,
@@ -36,6 +38,9 @@ pub struct Settings {
     pub intercom: String,
     /// Le seuil au-dessus duquel la matrice « parle » à l'invité (dBFS).
     pub talk_threshold: f32,
+    /// La source de l'entrée « Matrice » (clé de `/api/sources`, routée dans le Core), ou le nom
+    /// MXL d'un son gardé d'avant (`2110/<flux>`).
+    pub matrix_in: String,
     /// L'adresse publique des liens (https://call.exemple.fr) : son nom sert aussi au
     /// certificat (Let's Encrypt) et au relais ; vide : l'adresse IP publique.
     pub public_url: String,
@@ -97,6 +102,7 @@ impl Default for Settings {
             channels: vec![ChannelCfg::default(); CHANNELS],
             intercom: "matrix".into(),
             talk_threshold: -45.0,
+            matrix_in: String::new(),
             public_url: String::new(),
             link_hours: 24,
             open_default: "60".into(),
@@ -160,6 +166,13 @@ impl Settings {
     /// Des valeurs sensées : quatre canaux, des bornes.
     pub fn clamp(&mut self) {
         self.channels.resize(CHANNELS, ChannelCfg::default());
+        // Le flux de la matrice d'avant, réglé par canal : le premier devient l'entrée « Matrice ».
+        for c in &mut self.channels {
+            let old = std::mem::take(&mut c.mx_rx);
+            if self.matrix_in.is_empty() {
+                self.matrix_in = old;
+            }
+        }
         for c in &mut self.channels {
             c.mx_rx_ch = c.mx_rx_ch.clamp(1, 64);
             c.mx_tx_ch = c.mx_tx_ch.clamp(1, 64);
@@ -302,6 +315,18 @@ mod tests {
         assert_eq!((s.udp_min, s.udp_max), (40000, 40099));
         assert_eq!(s.rate(), (25, 1));
         assert_eq!(s.channel(2).mx_rx_ch, 1);
+        // Le flux de la matrice d'avant devient la source de l'entrée « Matrice ».
+        let mut old: Settings = serde_json::from_value(serde_json::json!({
+            "channels": [{ "mxRx": "" }, { "mxRx": "2110/odin-rx", "mxTx": "2110/odin-tx", "mxRxCh": 3 }],
+        }))
+        .unwrap();
+        old.clamp();
+        assert_eq!(
+            (old.matrix_in.as_str(), old.channel(2).mx_rx_ch),
+            ("2110/odin-rx", 3)
+        );
+        assert!(!serde_json::to_string(&old).unwrap().contains("odin-tx"));
+        assert!(!serde_json::to_string(&old).unwrap().contains("mxRx\""));
         assert_eq!(s.channel(9), ChannelCfg::default());
         assert_eq!(s.public_host(), None);
         s.public_ip = "203.0.113.7".into();

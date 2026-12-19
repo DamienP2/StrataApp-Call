@@ -10,7 +10,8 @@
 //! - Chaque canal écrit ses flux MXL `call/<n>` (image) et `call/<n>/audio` (le micro de
 //!   l'invité, gain et coupure appliqués) ; le Core les envoie vers la destination réglée (flux
 //!   ST 2110 « Call n »…). Sans invité : du noir et du silence.
-//! - Le micro de l'invité part aussi vers la matrice d'ordres (mode Matrice), sur le canal réglé.
+//! - Le micro de l'invité part aussi vers la matrice d'ordres (mode Matrice), sur sa voie du flux
+//!   `call/matrix` (la sortie « Matrice », reliée dans le Routage du Core).
 //! - Ce que l'invité entend : le son du retour (celui de la source vidéo, ou un son réglé) et,
 //!   par-dessus, l'intercom (le port de la matrice, ou la régie qui parle dans Call).
 //! - La régie qui écoute (mode Intégré) reçoit le micro des invités écoutés.
@@ -128,6 +129,11 @@ pub fn flow_uuid(name: &str) -> Option<Uuid> {
 /// Le nom MXL de l'image et du son d'un canal.
 pub fn channel_flow(n: u8) -> String {
     format!("{}/{n}", crate::core::app_id())
+}
+
+/// Le flux de la sortie « Matrice » (son seul : `call/matrix/audio`, une voie par invité).
+pub fn matrix_flow() -> String {
+    format!("{}/matrix", crate::core::app_id())
 }
 
 pub fn db_to_lin(db: f32) -> f32 {
@@ -251,8 +257,10 @@ struct Flows {
 struct Plan {
     /// Le son du retour (nom MXL).
     ret: Option<String>,
+    /// Matrice → invité : le son de l'entrée « Matrice » (nom MXL) et la voie (0…).
     mx_rx: Option<(String, usize)>,
-    mx_tx: Option<(String, usize)>,
+    /// Invité → matrice : sa voie (0…) dans `call/matrix`.
+    mx_tx: Option<usize>,
 }
 
 impl Flows {
@@ -280,23 +288,13 @@ impl Flows {
                 .or_insert_with(|| FlowIn::new(id))
                 .check(mxl);
         }
-        // Écrits : le son de chaque canal (stéréo), la matrice (autant de canaux que son flux).
-        let flows = &p.flows;
+        // Écrits : le son de chaque canal (stéréo), la matrice quand elle a une destination.
         let mut outs: HashMap<String, usize> = HashMap::new();
         for n in 1..=CHANNELS as u8 {
             outs.insert(format!("{}/audio", channel_flow(n)), 2);
         }
-        for p in plans {
-            if let Some((name, c)) = &p.mx_tx {
-                let ch = flows
-                    .iter()
-                    .find(|f| &f.name == name)
-                    .map(|f| f.channels as usize)
-                    .unwrap_or(0)
-                    .max(c + 1);
-                let e = outs.entry(name.clone()).or_insert(0);
-                *e = (*e).max(ch);
-            }
+        if let Some(ch) = p.matrix {
+            outs.insert(format!("{}/audio", matrix_flow()), ch);
         }
         self.outs.retain(|n, o| outs.get(n) == Some(&o.channels));
         for (name, ch) in outs {
@@ -305,6 +303,7 @@ impl Flows {
             }
             let Some(id) = flow_uuid(&name) else { continue };
             let label = match name.strip_prefix(&format!("{}/", crate::core::app_id())) {
+                Some("matrix/audio") => "Call · matrice".to_string(),
                 Some(rest) => format!("Call {}", rest.trim_end_matches("/audio")),
                 None => format!("Call · {name}"),
             };
@@ -355,15 +354,19 @@ pub fn sound_source(sources: &[crate::core::Source], ret_audio: &str) -> String 
 /// Le plan de chaque canal, d'après les réglages et les sources du Core.
 fn plans(app: &App) -> Vec<Plan> {
     let s = app.settings();
-    let sources = if s
-        .channels
-        .iter()
-        .any(|c| !c.ret_audio.is_empty() || !c.ret_video.is_empty())
+    let matrix = !s.builtin();
+    let mx_in = (matrix && !s.matrix_in.is_empty()).then_some(&s.matrix_in);
+    let sources = if mx_in.is_some()
+        || s.channels
+            .iter()
+            .any(|c| !c.ret_audio.is_empty() || !c.ret_video.is_empty())
     {
         app.core.sources()
     } else {
         Vec::new()
     };
+    let mx_in = mx_in.map(|k| sound_mxl(&sources, k));
+    let mx_out = matrix && crate::outputs::matrix_dest(app).is_some();
     (1..=CHANNELS as u8)
         .map(|n| {
             let c = s.channel(n);
@@ -375,16 +378,32 @@ fn plans(app: &App) -> Vec<Plan> {
             } else {
                 Some(sound_mxl(&sources, &c.ret_audio))
             };
-            let matrix = !s.builtin();
             Plan {
                 ret,
-                mx_rx: (matrix && !c.mx_rx.is_empty())
-                    .then(|| (c.mx_rx.clone(), c.mx_rx_ch as usize - 1)),
-                mx_tx: (matrix && !c.mx_tx.is_empty())
-                    .then(|| (c.mx_tx.clone(), c.mx_tx_ch as usize - 1)),
+                mx_rx: mx_in.clone().map(|m| (m, c.mx_rx_ch as usize - 1)),
+                mx_tx: mx_out.then(|| c.mx_tx_ch as usize - 1),
             }
         })
         .collect()
+}
+
+/// Les voies de `call/matrix` : la dernière voie réglée, ou plus si le flux ST 2110 son relié en a
+/// plus (le Core les envoie dans l'ordre).
+fn matrix_channels(plans: &[Plan], dest: Option<&str>, flows: &[crate::core::AudioFlow]) -> usize {
+    let used = plans
+        .iter()
+        .filter_map(|p| p.mx_tx)
+        .max()
+        .map_or(1, |c| c + 1);
+    let sent = dest
+        .and_then(|d| d.strip_prefix("2110:"))
+        .and_then(|g| {
+            flows
+                .iter()
+                .find(|f| !f.input && f.name == format!("2110/{g}"))
+        })
+        .map_or(0, |f| f.channels as usize);
+    used.max(sent)
 }
 
 /// Ce que le son lit dans le Core, revu chaque seconde par un autre fil que le sien (une
@@ -392,7 +411,8 @@ fn plans(app: &App) -> Vec<Plan> {
 struct Planned {
     mxl: Option<Arc<Mxl>>,
     plans: Vec<Plan>,
-    flows: Vec<crate::core::AudioFlow>,
+    /// Les voies de `call/matrix` ; `None` : la sortie « Matrice » n'a pas de destination.
+    matrix: Option<usize>,
 }
 
 impl Default for Planned {
@@ -400,17 +420,22 @@ impl Default for Planned {
         Planned {
             mxl: None,
             plans: vec![Plan::default(); CHANNELS],
-            flows: Vec::new(),
+            matrix: None,
         }
     }
 }
 
 fn planner(app: Arc<App>, out: Arc<Mutex<Arc<Planned>>>) {
     loop {
+        let plans = plans(&app);
+        let matrix = plans.iter().any(|p| p.mx_tx.is_some()).then(|| {
+            let dest = crate::outputs::matrix_dest(&app);
+            matrix_channels(&plans, dest.as_deref(), &app.core.audio_flows())
+        });
         let p = Planned {
             mxl: app.mxl(),
-            plans: plans(&app),
-            flows: app.core.audio_flows(),
+            plans,
+            matrix,
         };
         *out.lock().unwrap() = Arc::new(p);
         std::thread::sleep(Duration::from_secs(1));
@@ -446,6 +471,7 @@ pub fn run_audio(app: Arc<App>) {
     let mut talk_hold = [0u32; CHANNELS];
     let mut mic = Vec::new();
     let mut gains: Vec<(f32, bool)> = vec![(1.0, false); CHANNELS];
+    let matrix_out = format!("{}/audio", matrix_flow());
     loop {
         // L'heure : celle de MXL (les blocs sont posés à leur instant) ; sans MXL, l'horloge
         // monotone.
@@ -517,11 +543,12 @@ pub fn run_audio(app: Arc<App>) {
                 if let Some(o) = flows.outs.get_mut(&format!("{}/audio", channel_flow(n))) {
                     o.buf[..mic.len()].copy_from_slice(&mic);
                 }
-                if let Some((name, c)) = &plan[i].mx_tx {
-                    if let Some(o) = flows.outs.get_mut(name) {
-                        if *c < o.channels {
+                // Deux invités sur la même voie : mélangés.
+                if let Some(c) = plan[i].mx_tx {
+                    if let Some(o) = flows.outs.get_mut(&matrix_out) {
+                        if c < o.channels {
                             for k in 0..FRAME {
-                                o.buf[k * o.channels + c] = 0.5 * (mic[2 * k] + mic[2 * k + 1]);
+                                o.buf[k * o.channels + c] += 0.5 * (mic[2 * k] + mic[2 * k + 1]);
                             }
                         }
                     }
@@ -760,6 +787,36 @@ mod tests {
         assert_eq!(sound_mxl(&l, "sdi/c0/1/audio"), "sdi/c0/1/audio");
         assert_eq!(sound_source(&l, ""), "");
         assert_eq!(sound_source(&l, "2110/autre"), "2110/autre");
+    }
+
+    #[test]
+    fn matrix_channels_cover_every_guest() {
+        let plan = |tx: Option<usize>| Plan {
+            mx_tx: tx,
+            ..Plan::default()
+        };
+        let plans = vec![plan(Some(0)), plan(None), plan(Some(5)), plan(Some(2))];
+        let flows = vec![
+            crate::core::AudioFlow {
+                name: "2110/odin-tx".into(),
+                label: "Odin".into(),
+                input: false,
+                channels: 8,
+            },
+            crate::core::AudioFlow {
+                name: "2110/odin-rx".into(),
+                label: "Odin".into(),
+                input: true,
+                channels: 16,
+            },
+        ];
+        // Jusqu'à la dernière voie réglée, ou les voies du flux ST 2110 relié.
+        assert_eq!(matrix_channels(&plans, None, &flows), 6);
+        assert_eq!(matrix_channels(&plans, Some("2110:odin-tx"), &flows), 8);
+        assert_eq!(matrix_channels(&plans, Some("2110:odin-rx"), &flows), 6);
+        assert_eq!(matrix_channels(&plans, Some("ndi:x"), &flows), 6);
+        assert_eq!(matrix_channels(&[plan(None)], None, &flows), 1);
+        assert_eq!(matrix_flow(), format!("{}/matrix", crate::core::app_id()));
     }
 
     /// L'instant (ns) du début du grain `index` (`VideoWriter::time_of`).

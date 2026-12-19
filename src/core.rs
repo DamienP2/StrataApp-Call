@@ -1,6 +1,7 @@
 //! Ce que Call demande au Core, sur la machine (`STRATA_CORE_URL`) : le matériel partagé (les flux
-//! son ST 2110 de la matrice, le domaine MXL), les sources (les retours), ses destinations (les
-//! sorties des canaux), ce que le Core règle pour lui (dossiers, envois) et les envois de fichiers.
+//! son ST 2110 : leurs noms, leurs voies ; le domaine MXL), les sources (les retours, la matrice),
+//! ses destinations (les sorties des canaux et de la matrice), ce que le Core règle pour lui
+//! (dossiers, envois) et les envois de fichiers.
 //! Les réponses sont gardées un instant.
 use serde::Deserialize;
 use serde_json::{json, Value};

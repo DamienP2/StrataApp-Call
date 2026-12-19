@@ -7,7 +7,7 @@ access = "/strata/access"
 settings = "/strata/settings"
 
 [requires]
-core = ">=0.5.157, <1"
+core = ">=0.5.160, <1"
 
 [run]
 command = "bin/strata-call"

@@ -1,9 +1,10 @@
 //! Les réglages de Call, montrés par le Core (Réglages › Call) : `GET/PUT /strata/settings`.
-//! Tout ce qui est configuration est ici, rien dans l'interface du plugin : par canal les ports
-//! de la matrice et l'index TSL (sa sortie : `/strata/outputs` ; son retour, image et son, deux
-//! entrées routées dans Flux › Gestion des flux : `/strata/inputs`) ; le mode de l'intercom ; le
-//! côté public des invités (adresse, certificat, ports, relais TURN) ; les invitations ; les
-//! qualités ; l'e-mail ; l'Off.
+//! Tout ce qui est configuration est ici, rien dans l'interface du plugin : par canal ses voies
+//! de la matrice et l'index TSL ; le mode de l'intercom ; le côté public des invités (adresse,
+//! certificat, ports, relais TURN) ; les invitations ; les qualités ; l'e-mail ; l'Off.
+//! Aucun flux ne se choisit ici : tout se relie dans le Routage du Core. Entrées
+//! (`/strata/inputs`) : le retour de chaque canal (image, son) et la matrice ; sorties
+//! (`/strata/outputs`) : chaque canal et la matrice.
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
@@ -25,9 +26,9 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/strata/inputs/{id}", put(set_input))
 }
 
-/// Le retour de chaque canal, deux entrées routées par le Core (Flux › Gestion des flux) : son
-/// image (`<n>`) et son son (`a<n>` ; aucune source : le son de l'image). Un invité sur le canal
-/// les reçoit.
+/// Les entrées, routées par le Core (Routage) : le retour de chaque canal, son image (`<n>`) et
+/// son son (`a<n>` ; aucune source : le son de l'image) ; en mode Matrice, la matrice (`mx` :
+/// chaque canal y entend sa voie).
 async fn inputs(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -58,17 +59,41 @@ async fn inputs(
         l.push(json!({ "id": format!("a{n}"), "name": format!("Call {n} · {sound}"),
             "source": crate::engine::sound_source(&sources, &c.ret_audio), "kinds": ["audio"], "busy": busy }));
     }
+    if !s.builtin() {
+        let busy = (1..=CHANNELS as u8).any(|n| b.on(n).is_some());
+        l.push(json!({ "id": MATRIX, "name": if fr { "Matrice" } else { "Matrix" },
+            "source": crate::engine::sound_source(&sources, &s.matrix_in), "kinds": ["audio"], "busy": busy }));
+    }
     Ok(Json(json!({ "inputs": l })))
 }
 
-/// Une entrée : (le canal, son son plutôt que son image).
-fn input_of(id: &str) -> Option<(u8, bool)> {
+/// L'id de l'entrée et de la sortie de la matrice.
+pub const MATRIX: &str = "mx";
+
+/// Une entrée de Call.
+#[derive(Debug, PartialEq)]
+enum Input {
+    /// L'image du retour d'un canal.
+    Picture(u8),
+    /// Le son du retour d'un canal.
+    Sound(u8),
+    Matrix,
+}
+
+fn input_of(id: &str) -> Option<Input> {
+    if id == MATRIX {
+        return Some(Input::Matrix);
+    }
     let (audio, n) = match id.strip_prefix('a') {
         Some(n) => (true, n),
         None => (false, id),
     };
     let n = n.parse::<u8>().ok()?;
-    (1..=CHANNELS as u8).contains(&n).then_some((n, audio))
+    (1..=CHANNELS as u8).contains(&n).then_some(if audio {
+        Input::Sound(n)
+    } else {
+        Input::Picture(n)
+    })
 }
 
 #[derive(Deserialize)]
@@ -79,7 +104,7 @@ struct InputPut {
     force: bool,
 }
 
-/// Le Core donne à l'image ou au son du retour d'un canal une source (vide : aucune).
+/// Le Core donne à une entrée sa source (vide : aucune).
 async fn set_input(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
@@ -87,26 +112,36 @@ async fn set_input(
     Json(p): Json<InputPut>,
 ) -> ApiResult<StatusCode> {
     admin(&me)?;
-    let (n, audio) =
-        input_of(&id).ok_or((StatusCode::NOT_FOUND, format!("no such input: {id}")))?;
-    if !p.force && app.hub.board.lock().unwrap().on(n).is_some() {
+    let input = input_of(&id).ok_or((StatusCode::NOT_FOUND, format!("no such input: {id}")))?;
+    let busy = {
+        let b = app.hub.board.lock().unwrap();
+        match input {
+            Input::Picture(n) | Input::Sound(n) => b.on(n).is_some(),
+            Input::Matrix => (1..=CHANNELS as u8).any(|n| b.on(n).is_some()),
+        }
+    };
+    if !p.force && busy {
         return Err((StatusCode::CONFLICT, "on air".into()));
     }
     let mut s = (*app.settings()).clone();
-    let c = &mut s.channels[n as usize - 1];
     let key = p.source.trim().to_string();
-    if audio {
-        c.ret_audio = key.clone();
-    } else {
-        c.ret_video = key.clone();
-    }
+    let what = match input {
+        Input::Picture(n) => {
+            s.channels[n as usize - 1].ret_video = key.clone();
+            format!("Call {n}: return picture")
+        }
+        Input::Sound(n) => {
+            s.channels[n as usize - 1].ret_audio = key.clone();
+            format!("Call {n}: return sound")
+        }
+        Input::Matrix => {
+            s.matrix_in = key.clone();
+            "matrix".to_string()
+        }
+    };
     app.set_settings(s)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let what = if audio { "sound" } else { "picture" };
-    tracing::info!(
-        "Call {n}: return {what} {key:?} (set in the Core by {})",
-        me.display
-    );
+    tracing::info!("{what} {key:?} (set in the Core by {})", me.display);
     app.changed();
     Ok(StatusCode::NO_CONTENT)
 }
@@ -138,41 +173,23 @@ fn keep(mut opts: Vec<Value>, used: impl Iterator<Item = String>, fr: bool) -> V
     opts
 }
 
-/// Ce que les listes du Core proposent.
-#[derive(Default)]
-struct Choices {
-    flows_in: Vec<(String, String)>,
-    flows_out: Vec<(String, String)>,
-    sends: Vec<(String, String)>,
-    /// Ce que le Core n'a pas pu dire (les flux, les envois) : quoi, pourquoi.
-    errors: Vec<(&'static str, String)>,
-}
-
-fn choices(app: &App) -> Choices {
-    let mut c = Choices::default();
+/// Les serveurs d'envoi du Core (stockage, pas un flux) : (id, nom).
+fn sends(app: &App) -> Vec<(String, String)> {
     if app.demo.is_some() {
-        return c;
+        return Vec::new();
     }
-    if let Err(e) = app.core.shared() {
-        c.errors.push(("flux son", e));
-    }
-    for f in app.core.audio_flows() {
-        let l = format!("{} ({} c.)", f.label, f.channels);
-        if f.input {
-            c.flows_in.push((f.name, l));
-        } else {
-            c.flows_out.push((f.name, l));
-        }
-    }
-    if let Ok(rt) = app.core.runtime() {
-        for s in rt["sends"].as_array().into_iter().flatten() {
-            if let Some(id) = s["id"].as_str() {
-                c.sends
-                    .push((id.to_string(), s["name"].as_str().unwrap_or(id).to_string()));
-            }
-        }
-    }
-    c
+    let Ok(rt) = app.core.runtime() else {
+        return Vec::new();
+    };
+    rt["sends"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            let id = s["id"].as_str()?;
+            Some((id.to_string(), s["name"].as_str().unwrap_or(id).to_string()))
+        })
+        .collect()
 }
 
 /// L'état des écouteurs publics, en une ligne (les erreurs d'abord).
@@ -223,17 +240,9 @@ fn public_status(app: &App, fr: bool) -> String {
 fn doc(app: &App, fr: bool) -> Value {
     let w = |en: &'static str, f: &'static str| if fr { f } else { en };
     let s = app.settings();
-    let c = choices(app);
-    let none = || opt("", "—");
-    let mut rx = vec![none()];
-    rx.extend(c.flows_in.iter().map(|(v, l)| opt(v, l)));
-    let rx = keep(rx, s.channels.iter().map(|x| x.mx_rx.clone()), fr);
-    let mut tx = vec![none()];
-    tx.extend(c.flows_out.iter().map(|(v, l)| opt(v, l)));
-    let tx = keep(tx, s.channels.iter().map(|x| x.mx_tx.clone()), fr);
-    let mut sends = vec![none()];
-    sends.extend(c.sends.iter().map(|(v, l)| opt(v, l)));
-    let sends = keep(sends, std::iter::once(s.send_server.clone()), fr);
+    let mut servers = vec![opt("", "—")];
+    servers.extend(sends(app).iter().map(|(v, l)| opt(v, l)));
+    let sends = keep(servers, std::iter::once(s.send_server.clone()), fr);
     let secret = |v: &str| {
         if v.is_empty() {
             ""
@@ -241,17 +250,6 @@ fn doc(app: &App, fr: bool) -> Value {
             "••••••"
         }
     };
-    // Ce que le Core n'a pas pu dire : montré en tête des canaux, jamais avalé.
-    let problem = c.errors.first().map(|(_, e)| {
-        let what: Vec<&str> = c.errors.iter().map(|x| x.0).collect();
-        // « Core /api/sources: 403 … » : la cause seule, sans le chemin.
-        let why = e.split_once(": ").map_or(e.as_str(), |x| x.1);
-        format!(
-            "{} ({}) : {why}",
-            w("The Core did not answer", "Le Core n'a pas répondu"),
-            what.join(", ")
-        )
-    });
     // Un canal = une carte, toujours quatre (pas de lignes à ajouter ou retirer).
     let channel_cards: Vec<Value> = s
         .channels
@@ -267,6 +265,7 @@ fn doc(app: &App, fr: bool) -> Value {
             })
         })
         .collect();
+    // Les voies de chaque canal dans l'entrée et la sortie « Matrice » (reliées dans le Routage).
     let matrix_cards: Vec<Value> = s
         .channels
         .iter()
@@ -276,24 +275,19 @@ fn doc(app: &App, fr: bool) -> Value {
             json!({
                 "title": format!("Call {n}"), "icon": "radio",
                 "fields": [
-                    sel_value(&format!("ch{n}MxRx"), w("Matrix → guest", "Matrice → invité"), &rx, &x.mx_rx),
-                    { "key": format!("ch{n}MxRxCh"), "type": "number", "label": w("Channel", "Voie"), "value": x.mx_rx_ch, "min": 1, "max": 64, "step": 1 },
-                    sel_value(&format!("ch{n}MxTx"), w("Guest → matrix", "Invité → matrice"), &tx, &x.mx_tx),
-                    { "key": format!("ch{n}MxTxCh"), "type": "number", "label": w("Channel", "Voie"), "value": x.mx_tx_ch, "min": 1, "max": 64, "step": 1 },
+                    { "key": format!("ch{n}MxRxCh"), "type": "number", "label": w("Matrix → guest", "Matrice → invité"), "value": x.mx_rx_ch, "min": 1, "max": 64, "step": 1 },
+                    { "key": format!("ch{n}MxTxCh"), "type": "number", "label": w("Guest → matrix", "Invité → matrice"), "value": x.mx_tx_ch, "min": 1, "max": 64, "step": 1 },
                 ],
             })
         })
         .collect();
-    let mut canaux = json!({ "id": "canaux", "name": w("Channels", "Canaux"), "icon": "cast", "cards": channel_cards });
-    if let Some(p) = &problem {
-        canaux["description"] = json!(p);
-    }
+    let canaux = json!({ "id": "canaux", "name": w("Channels", "Canaux"), "icon": "cast", "cards": channel_cards });
     let mut intercom_cards = vec![json!({
         "title": "Intercom", "icon": "radio",
         "fields": [
             { "key": "intercom", "type": "select", "label": w("Mode", "Mode"), "value": s.intercom,
-              "hint": w("Matrix: each channel's ports go to the intercom matrix. Built in: Talk and Listen in Call.",
-                        "Matrice : les ports de chaque canal vont à la matrice d'ordres. Intégré : Parler et Écouter dans Call."),
+              "hint": w("Matrix: each channel has its channel in the Matrix input and output. Built in: Talk and Listen in Call.",
+                        "Matrice : chaque canal a sa voie dans l'entrée et la sortie Matrice. Intégré : Parler et Écouter dans Call."),
               "options": [opt("matrix", w("Matrix", "Matrice")), opt("builtin", w("Built in", "Intégré"))] },
             { "key": "talkThreshold", "type": "number", "label": w("“The control room is talking” threshold", "Seuil « La régie vous parle »"),
               "value": s.talk_threshold, "min": -70, "max": -10, "step": 1, "unit": "dBFS" },
@@ -439,7 +433,7 @@ fn err(fr: bool, en: &str, f: &str) -> (StatusCode, Json<Value>) {
     )
 }
 
-/// Un réglage d'un canal : `ch2MxRx` → (2, "MxRx").
+/// Un réglage d'un canal : `ch2MxRxCh` → (2, "MxRxCh").
 fn per_channel(key: &str) -> Option<(usize, &str)> {
     let rest = key.strip_prefix("ch")?;
     let d = rest.find(|c: char| !c.is_ascii_digit())?;
@@ -477,9 +471,7 @@ fn apply(
                     if k == "channels" {
                         c.tsl = num(&r["tsl"]).unwrap_or(0.0).max(0.0) as u32;
                     } else {
-                        c.mx_rx = text(&r["mxRx"]);
                         c.mx_rx_ch = num(&r["mxRxCh"]).unwrap_or(1.0).max(1.0) as u32;
-                        c.mx_tx = text(&r["mxTx"]);
                         c.mx_tx_ch = num(&r["mxTxCh"]).unwrap_or(1.0).max(1.0) as u32;
                     }
                 }
@@ -489,9 +481,7 @@ fn apply(
                 let c = &mut s.channels[n - 1];
                 match field {
                     "Tsl" => c.tsl = num(v).unwrap_or(0.0).max(0.0) as u32,
-                    "MxRx" => c.mx_rx = text(v),
                     "MxRxCh" => c.mx_rx_ch = num(v).unwrap_or(1.0).max(1.0) as u32,
-                    "MxTx" => c.mx_tx = text(v),
                     "MxTxCh" => c.mx_tx_ch = num(v).unwrap_or(1.0).max(1.0) as u32,
                     _ => {}
                 }
@@ -606,6 +596,11 @@ mod tests {
         assert_eq!(s.channels[0].output, "");
         assert_eq!(s.channels[0].tsl, 3);
         assert_eq!((s.channels[0].mx_rx_ch, s.channels[0].mx_tx_ch), (4, 2));
+        // Les flux de la matrice se relient dans le Core (entrée et sortie « Matrice »), plus ici.
+        assert_eq!(
+            (s.matrix_in.as_str(), s.channels[0].mx_rx.as_str()),
+            ("", "")
+        );
         assert!(s.builtin());
         assert_eq!(
             (s.relay, s.turn_port, s.tls_mode.as_str()),
@@ -615,14 +610,16 @@ mod tests {
         assert_eq!(s.public_url, "https://call.exemple.fr");
         assert_eq!(s.rate(), (50, 1));
         // Le retour se route dans le Core (`/strata/inputs`), plus ici.
-        let v = json!({ "ch2RetVideo": "pattern/mire1", "ch2RetAudio": "2110/son", "ch4Tsl": 7, "ch3MxTxCh": "3", "ch9Output": "x" });
+        let v = json!({ "ch2RetVideo": "pattern/mire1", "ch2RetAudio": "2110/son", "ch1MxRx": "2110/x", "ch4Tsl": 7, "ch3MxTxCh": "3", "ch9Output": "x" });
         apply(&mut s, v.as_object().unwrap(), true).unwrap();
         assert_eq!(s.channels[1].ret_video, "");
         assert_eq!(s.channels[1].ret_audio, "");
+        assert_eq!(s.matrix_in, "");
         assert_eq!((s.channels[3].tsl, s.channels[2].mx_tx_ch), (7, 3));
         assert_eq!(per_channel("ch12x"), None);
-        assert_eq!(input_of("3"), Some((3, false)));
-        assert_eq!(input_of("a2"), Some((2, true)));
+        assert_eq!(input_of("3"), Some(Input::Picture(3)));
+        assert_eq!(input_of("a2"), Some(Input::Sound(2)));
+        assert_eq!(input_of("mx"), Some(Input::Matrix));
         assert_eq!(input_of("a9"), None);
         assert_eq!(input_of("x"), None);
         let bad = json!({ "publicUrl": "call.exemple.fr" });

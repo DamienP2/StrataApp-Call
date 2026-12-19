@@ -3,6 +3,9 @@
 //! Sorties), par le mécanisme `[outputs]` du Core. Revu toutes les 3 s : un Core relancé, une
 //! destination changée, tout revient seul ; une destination qui n'est plus voulue est rendue.
 //!
+//! En mode Matrice, un cinquième canal, « Matrice » (`mx`) : le micro de chaque invité sur sa voie
+//! (`call/matrix`, son seul), vers le flux ST 2110 son que le Routage lui relie.
+//!
 //! Avant les canaux, la destination d'un canal était réglée ici (sinon celle qui s'appelle
 //! « Call <n> ») : elle le reste tant que le Core ne l'a pas reprise (`/strata/outputs` la lui
 //! dit), rien ne change à l'antenne.
@@ -14,7 +17,14 @@ use std::{
 
 use serde_json::{json, Value};
 
-use crate::{config::Settings, core::destination_for, engine::channel_flow, model::CHANNELS, App};
+use crate::{
+    config::Settings,
+    core::destination_for,
+    engine::{channel_flow, matrix_flow},
+    model::CHANNELS,
+    strata::MATRIX,
+    App,
+};
 
 #[derive(Default)]
 pub struct Outputs {
@@ -34,12 +44,8 @@ fn channel_id(n: u8) -> String {
 /// La destination d'un canal : celle que le Core lui a donnée ; sinon, réservée à Call sans canal
 /// (d'avant les canaux), celle d'avant (réglée, ou « Call <n> »).
 pub fn held(listed: &[Value], s: &Settings, n: u8) -> Option<String> {
-    let id = channel_id(n);
-    let given = listed
-        .iter()
-        .find(|d| d["channel"].as_str() == Some(id.as_str()));
-    if let Some(d) = given {
-        return d["id"].as_str().map(str::to_string);
+    if let Some(d) = given(listed, &channel_id(n)) {
+        return Some(d);
     }
     let old = destination_for(listed, &s.channel(n).output, n)?;
     listed
@@ -48,12 +54,28 @@ pub fn held(listed: &[Value], s: &Settings, n: u8) -> Option<String> {
         .then_some(old)
 }
 
+/// La destination que le Core a donnée au canal `id` (seulement elle : la matrice n'a rien d'avant).
+fn given(listed: &[Value], id: &str) -> Option<String> {
+    listed
+        .iter()
+        .find(|d| d["channel"].as_str() == Some(id))
+        .and_then(|d| d["id"].as_str().map(str::to_string))
+}
+
+/// La destination de la matrice, à la dernière lecture (mode Matrice seulement).
+pub fn matrix_dest(app: &App) -> Option<String> {
+    if app.settings().builtin() {
+        return None;
+    }
+    given(&app.outputs.listed.lock().unwrap(), MATRIX)
+}
+
 /// `GET /strata/outputs` : les canaux, une sortie chacun ; `outputs` : celle d'avant les canaux,
 /// que le Core reprend.
 pub fn channels(app: &App) -> Value {
     let listed = app.outputs.listed.lock().unwrap().clone();
     let s = app.settings();
-    let l: Vec<Value> = (1..=CHANNELS as u8)
+    let mut l: Vec<Value> = (1..=CHANNELS as u8)
         .map(|n| {
             let before: Vec<String> = destination_for(&listed, &s.channel(n).output, n)
                 .into_iter()
@@ -61,6 +83,9 @@ pub fn channels(app: &App) -> Value {
             json!({ "id": channel_id(n), "name": format!("Call {n}"), "many": false, "outputs": before })
         })
         .collect();
+    if !s.builtin() {
+        l.push(json!({ "id": MATRIX, "name": "Matrice", "many": false }));
+    }
     json!({ "channels": l })
 }
 
@@ -87,9 +112,12 @@ impl Outputs {
         }
         *self.listed.lock().unwrap() = listed.clone();
         let s = app.settings();
-        let want: BTreeMap<String, String> = (1..=CHANNELS as u8)
+        let mut want: BTreeMap<String, String> = (1..=CHANNELS as u8)
             .filter_map(|n| Some((held(&listed, &s, n)?, channel_flow(n))))
             .collect();
+        if let Some(d) = given(&listed, MATRIX).filter(|_| !s.builtin()) {
+            want.insert(d, matrix_flow());
+        }
         let ours = format!("{}/", crate::core::app_id());
         let source_of = |id: &str| {
             listed
@@ -215,5 +243,9 @@ mod tests {
         assert_eq!(held(&after, &s, 1), None);
         assert_eq!(held(&after, &s, 2).as_deref(), Some("ndi:x"));
         assert_eq!(held(&after, &s, 3).as_deref(), Some("sdi:c0/1"));
+        // La matrice : seulement ce que le Core lui a donné.
+        assert_eq!(given(&after, MATRIX), None);
+        let mx = vec![json!({ "id": "2110:odin-tx", "name": "Odin", "channel": "mx" })];
+        assert_eq!(given(&mx, MATRIX).as_deref(), Some("2110:odin-tx"));
     }
 }

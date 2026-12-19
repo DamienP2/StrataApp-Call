@@ -1,6 +1,6 @@
 // Essai Playwright du parcours complet par un vrai Core, Call hors démo (lancé par le Core, avec
-// MXL) : Réglages › Call › Canaux (quatre canaux, un retour vidéo choisi parmi les sources du Core,
-// le son « Intégré »), puis un invité sans compte entre par le relais du Core, fait son test, la
+// MXL) : le retour du canal 1 relié par l'API du Routage (une source du Core avec image, le son de
+// l'image), puis un invité sans compte entre par le relais du Core, fait son test, la
 // régie le glisse sur le canal 1 : son image arrive, le retour (image et son) part vers lui, et
 // ce qui manque se lit sur le canal. Une source du Core avec image doit exister (une mire suffit).
 //   CORE=https://127.0.0.1 APP=https://127.0.0.1:18107 CORE_USER=… CORE_PASS=… SOURCE="Mire 1" node place.js <captures>
@@ -25,29 +25,19 @@ const ok = (c, m) => {
   const login = await regie.request.post(CORE + '/api/auth/login', { data: { username: process.env.CORE_USER, password: process.env.CORE_PASS }, headers: { origin: CORE } });
   ok(login.ok(), 'connexion au Core');
 
-  // Réglages › Call › Canaux : quatre cartes, des choix tirés des sources du Core.
-  const set = await regie.newPage();
-  watch(set, 'réglages');
-  await set.goto(CORE + '/reglages/applis/call/canaux');
-  await set.waitForSelector('text="Call 4"');
-  await set.waitForTimeout(500);
-  const card = (n) => set.locator('.st-card, section, div').filter({ has: set.locator(`text="Call ${n}"`) }).filter({ hasText: 'Retour vidéo' }).last();
-  const dd = (n, label) => card(n).locator('label, .st-field, div').filter({ hasText: new RegExp('^' + label, 'i') }).locator('.st-dd-btn').first();
-  for (const n of [1, 2, 3, 4]) ok((await dd(n, 'Retour vidéo').count()) === 1 && (await dd(n, 'Retour son').count()) === 1, `Call ${n} : retour vidéo et retour son`);
-  await dd(1, 'Retour vidéo').click();
-  const videos = await set.locator('.st-dd-list [data-i]').allInnerTexts();
-  ok(videos.includes(SOURCE) && new Set(videos).size === videos.length, `retour vidéo : ${videos.join(', ')}`);
-  await set.locator('.st-dd-list [data-i]', { hasText: SOURCE }).first().click();
-  await dd(1, 'Retour son').click();
-  const sounds = await set.locator('.st-dd-list [data-i]').allInnerTexts();
-  ok(sounds[0] === 'Intégré' && sounds.length > 1, `retour son : ${sounds.join(', ')}`);
-  await set.locator('.st-dd-list [data-i]').first().click();
-  await set.screenshot({ path: `${OUT}/place-reglages.png`, fullPage: true });
-  const save = set.locator('button', { hasText: 'Enregistrer et appliquer' });
-  if ((await save.getAttribute('tabindex')) !== '-1') {
-    await save.click();
-    await set.waitForTimeout(1500);
-  }
+  // Le retour du canal 1, relié comme dans le Routage du Core : l'image sur SOURCE, le son de l'image.
+  const core = async (m, p, data) => {
+    const x = await regie.request.fetch(CORE + p, { method: m, data, headers: { origin: CORE } });
+    ok(x.ok(), `${m} ${p} : ${x.status()}`);
+    return x.status() === 204 ? null : x.json();
+  };
+  const ins = await core('GET', '/api/apps/call/inputs');
+  const ids = ins.inputs.map((i) => i.id);
+  ok(['1', 'a1', '4', 'a4'].every((i) => ids.includes(i)), `entrées : ${ids.join(', ')}`);
+  const src = ins.sources.find((x) => x.label === SOURCE && x.video);
+  ok(!!src, `source ${SOURCE}`);
+  await core('PUT', '/api/apps/call/inputs/1', { source: src.key, force: true });
+  await core('PUT', '/api/apps/call/inputs/a1', { source: '', force: true });
 
   // La régie.
   const r = await regie.newPage();

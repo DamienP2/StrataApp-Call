@@ -124,7 +124,12 @@ pub fn snapshot(app: &App) -> Value {
                 None => (
                     src_label(&cfg.ret_video),
                     if cfg.ret_audio.is_empty() { Some("Intégré".to_string()) } else { src_label(&cfg.ret_audio).or_else(|| flow_label(&cfg.ret_audio)).or(Some(cfg.ret_audio.clone())) },
-                    (!cfg.mx_rx.is_empty() || !cfg.mx_tx.is_empty()).then(|| format!("Call {n}")),
+                    // La source de l'entrée « Matrice » (vide : aucune) ; rien en mode Intégré.
+                    (!s.builtin()).then(|| {
+                        src_label(&s.matrix_in)
+                            .or_else(|| flow_label(&s.matrix_in))
+                            .unwrap_or_else(|| s.matrix_in.clone())
+                    }),
                 ),
             };
             json!({

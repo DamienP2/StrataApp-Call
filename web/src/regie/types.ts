@@ -62,6 +62,7 @@ export interface Channel {
   output: string;
   ret: string | null;
   retAudio: string | null;
+  /** La source de l'entrée « Matrice » ('' : aucune) ; null : intercom intégré. */
   mx: string | null;
   awaited: string | null;
   live: boolean;

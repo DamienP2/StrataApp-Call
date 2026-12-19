@@ -1,6 +1,7 @@
 // La page Canaux : les invités en attente à gauche, les quatre canaux à droite. On glisse un invité
-// vers un canal (échange si occupé), d'un canal à l'autre, ou on le remet en attente. Les réglages
-// (retour, son du retour, intercom, sorties) sont dans Réglages › Call : ici, seulement les gestes.
+// vers un canal (échange si occupé), d'un canal à l'autre, ou on le remet en attente. Les flux
+// (retour, son du retour, matrice, sorties) se relient dans le Routage du Core, les réglages sont
+// dans Réglages › Call : ici, seulement les gestes.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Ellipsis, Headphones, Mic, MicOff, PhoneOff, Plus, SlidersHorizontal, Video, VideoOff, Volume2, Wifi } from 'lucide-react';
 import { confirmDialog, toast } from '@strata/ui';
@@ -511,7 +512,7 @@ function ChannelCard({
   );
 }
 
-/** La ligne d'une entrée de Call dans Flux › Gestion des flux du Core, où se choisit sa source. */
+/** Le port d'une entrée de Call dans le Routage du Core, où se relie sa source. */
 function flowUrl(cockpit: string | null, input: string): string {
   const path = `reglages/flux/gestion/sorties/plugins#${encodeURIComponent(`in:call/${input}`)}`;
   try {
@@ -521,7 +522,8 @@ function flowUrl(cockpit: string | null, input: string): string {
   }
 }
 
-/** Le retour du canal (image, son), routé dans le Core : lu ici, un lien vers sa ligne. */
+/** Ce que l'invité reçoit (image, son, matrice), relié dans le Routage du Core : lu ici, un lien
+ * vers son port. */
 function Returns({ c, me }: { c: Channel; me: Me }) {
   const row = (label: string, value: string | null, input: string) => (
     <>
@@ -529,7 +531,7 @@ function Returns({ c, me }: { c: Channel; me: Me }) {
       <dd className="cl-flow">
         <span className="cl-ell">{value || '—'}</span>
         {me.user.admin && (
-          <a className="cl-flow-a" href={flowUrl(me.cockpit, input)} target="_top" title="Gestion des flux">
+          <a className="cl-flow-a" href={flowUrl(me.cockpit, input)} target="_top" title="Routage">
             <Ellipsis />
           </a>
         )}
@@ -540,6 +542,7 @@ function Returns({ c, me }: { c: Channel; me: Me }) {
     <>
       {row('Retour', c.ret, String(c.n))}
       {row('Son', c.retAudio, `a${c.n}`)}
+      {c.mx !== null && row('Matrice', c.mx, 'mx')}
     </>
   );
 }
