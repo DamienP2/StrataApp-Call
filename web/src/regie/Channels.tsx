@@ -2,7 +2,7 @@
 // vers un canal (échange si occupé), d'un canal à l'autre, ou on le remet en attente. Les réglages
 // (retour, son du retour, intercom, sorties) sont dans Réglages › Call : ici, seulement les gestes.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Headphones, Mic, MicOff, PhoneOff, Plus, SlidersHorizontal, Video, VideoOff, Volume2, Wifi } from 'lucide-react';
+import { Ellipsis, Headphones, Mic, MicOff, PhoneOff, Plus, SlidersHorizontal, Video, VideoOff, Volume2, Wifi } from 'lucide-react';
 import { confirmDialog, toast } from '@strata/ui';
 import { api } from './api';
 import { Equipment } from './Equipment';
@@ -363,6 +363,7 @@ function ChannelCard({
           <dl className="cl-kv">
             <dt>Format</dt>
             <dd>{fmt}</dd>
+            <Returns c={c} me={me} />
           </dl>
         </div>
         <div className="cl-ft">
@@ -481,6 +482,7 @@ function ChannelCard({
               <dd className="cl-mono cl-t2 cl-small">{fluid}</dd>
             </>
           )}
+          <Returns c={c} me={me} />
         </dl>
       </div>
       <div className="cl-ft">
@@ -506,6 +508,39 @@ function ChannelCard({
         )}
       </div>
     </div>
+  );
+}
+
+/** La ligne d'une entrée de Call dans Flux › Gestion des flux du Core, où se choisit sa source. */
+function flowUrl(cockpit: string | null, input: string): string {
+  const path = `reglages/flux/gestion/sorties/plugins#${encodeURIComponent(`in:call/${input}`)}`;
+  try {
+    return new URL(path, new URL(cockpit || '/', location.href)).toString();
+  } catch {
+    return `/${path}`;
+  }
+}
+
+/** Le retour du canal (image, son), routé dans le Core : lu ici, un lien vers sa ligne. */
+function Returns({ c, me }: { c: Channel; me: Me }) {
+  const row = (label: string, value: string | null, input: string) => (
+    <>
+      <dt>{label}</dt>
+      <dd className="cl-flow">
+        <span className="cl-ell">{value || '—'}</span>
+        {me.user.admin && (
+          <a className="cl-flow-a" href={flowUrl(me.cockpit, input)} target="_top" title="Gestion des flux">
+            <Ellipsis />
+          </a>
+        )}
+      </dd>
+    </>
+  );
+  return (
+    <>
+      {row('Retour', c.ret, String(c.n))}
+      {row('Son', c.retAudio, `a${c.n}`)}
+    </>
   );
 }
 

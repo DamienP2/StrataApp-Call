@@ -330,13 +330,35 @@ impl Flows {
     }
 }
 
+/// Le son MXL du retour : le premier son de la source du Core routée sur l'entrée (`a<n>`), ou
+/// le nom MXL d'un son gardé d'avant (`2110/<flux>`, un son d'une source).
+pub fn sound_mxl(sources: &[crate::core::Source], ret_audio: &str) -> String {
+    sources
+        .iter()
+        .find(|x| x.key == ret_audio)
+        .and_then(|x| x.audio.first().cloned())
+        .unwrap_or_else(|| ret_audio.to_string())
+}
+
+/// La source du Core du son du retour, telle que le Core la lit (`/strata/inputs`) : sa clé, ou
+/// celle de la source qui porte le son gardé d'avant ; sinon tel quel.
+pub fn sound_source(sources: &[crate::core::Source], ret_audio: &str) -> String {
+    if ret_audio.is_empty() || sources.iter().any(|x| x.key == ret_audio) {
+        return ret_audio.to_string();
+    }
+    sources
+        .iter()
+        .find(|x| x.audio.iter().any(|a| a == ret_audio))
+        .map_or_else(|| ret_audio.to_string(), |x| x.key.clone())
+}
+
 /// Le plan de chaque canal, d'après les réglages et les sources du Core.
 fn plans(app: &App) -> Vec<Plan> {
     let s = app.settings();
     let sources = if s
         .channels
         .iter()
-        .any(|c| c.ret_audio.is_empty() && !c.ret_video.is_empty())
+        .any(|c| !c.ret_audio.is_empty() || !c.ret_video.is_empty())
     {
         app.core.sources()
     } else {
@@ -351,7 +373,7 @@ fn plans(app: &App) -> Vec<Plan> {
                     .find(|x| x.key == c.ret_video)
                     .and_then(|x| x.audio.first().cloned())
             } else {
-                Some(c.ret_audio.clone())
+                Some(sound_mxl(&sources, &c.ret_audio))
             };
             let matrix = !s.builtin();
             Plan {
@@ -718,6 +740,27 @@ mod tests {
     use super::*;
     use crate::pace::tests::Rng;
     use strata_mxl::{grain_at, sync::place};
+
+    #[test]
+    fn the_sound_of_the_return_is_a_source_of_the_core() {
+        let src = |key: &str, audio: &[&str]| crate::core::Source {
+            key: key.into(),
+            audio: audio.iter().map(|a| a.to_string()).collect(),
+            ..Default::default()
+        };
+        let l = [
+            src("sdi/c0/1", &["sdi/c0/1/audio"]),
+            src("2110/son", &["2110/son"]),
+        ];
+        // Routée par le Core : sa clé, son premier son.
+        assert_eq!(sound_mxl(&l, "sdi/c0/1"), "sdi/c0/1/audio");
+        assert_eq!(sound_source(&l, "sdi/c0/1"), "sdi/c0/1");
+        // Un son gardé d'avant : sa source pour le Core, le même son lu.
+        assert_eq!(sound_source(&l, "sdi/c0/1/audio"), "sdi/c0/1");
+        assert_eq!(sound_mxl(&l, "sdi/c0/1/audio"), "sdi/c0/1/audio");
+        assert_eq!(sound_source(&l, ""), "");
+        assert_eq!(sound_source(&l, "2110/autre"), "2110/autre");
+    }
 
     /// L'instant (ns) du début du grain `index` (`VideoWriter::time_of`).
     fn time_of(index: u64, rate: (u64, u64)) -> u64 {

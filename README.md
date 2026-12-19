@@ -10,9 +10,10 @@ installer). Plugin du Core (port 8107), ouvert depuis Strata Core.
 - **Sorties** : chaque canal (« Call 1…4 ») sort vers la sortie que le Core lui donne (*Réglages ›
   Call › Flux* : l'image et le micro de l'invité), par MXL et le mécanisme `[outputs]` du Core.
   Celle d'avant (réglée, ou nommée « Call n ») est reprise par le Core.
-- **Retour** : par canal, une source vidéo et un son (« Intégré » ou une source séparée, un N-1),
-  plus l'intercom par-dessus. Réglés dans le Core (l'image aussi dans *Réglages › Call › Flux*,
-  `/strata/inputs` : une entrée par canal, « Call 1…4 »).
+- **Retour** : par canal, une source vidéo et un son (aucune source : le son de l'image ; sinon
+  une source séparée, un N-1), plus l'intercom par-dessus. Deux entrées par canal, « Call n » et
+  « Call n · son » (`/strata/inputs`), routées seulement dans le Core (*Flux › Gestion des flux*) ;
+  la régie les montre, un lien vers leur ligne.
 - **Intercom** : « Matrice » (chaque canal donne ses ports à la matrice d'ordres ; la régie parle
   depuis ses panels) ou « Intégré » (Parler maintenu ou verrouillé, Écouter, Couper, Parler à
   tous). L'invité n'a aucun bouton : son micro sert aussi d'ordre retour.
@@ -27,7 +28,7 @@ installer). Plugin du Core (port 8107), ouvert depuis Strata Core.
 - **Newsroom** : chaque invitation est un objet MOS `call:<id>` (état en direct), et une API
   interne permet à Newsroom de créer et suivre les invitations (voir CLAUDE.md).
 
-Tous les réglages (sorties, retours, intercom, côté public, certificat, ports, relais, e-mail,
+Tous les réglages (sorties, intercom, côté public, certificat, ports, relais, e-mail,
 qualités) sont dans le Core, Réglages › Call. L'interface du plugin ne garde que les gestes.
 
 ## Déploiement (DMZ)

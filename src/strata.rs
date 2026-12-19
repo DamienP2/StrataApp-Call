@@ -1,7 +1,7 @@
 //! Les réglages de Call, montrés par le Core (Réglages › Call) : `GET/PUT /strata/settings`.
-//! Tout ce qui est configuration est ici, rien dans l'interface du plugin : par canal le retour
-//! (image et son), les ports de la matrice et l'index TSL (sa sortie : Réglages › Call › Flux,
-//! `/strata/outputs` ; l'image du retour aussi là, `/strata/inputs`) ; le mode de l'intercom ; le
+//! Tout ce qui est configuration est ici, rien dans l'interface du plugin : par canal les ports
+//! de la matrice et l'index TSL (sa sortie : `/strata/outputs` ; son retour, image et son, deux
+//! entrées routées dans Flux › Gestion des flux : `/strata/inputs`) ; le mode de l'intercom ; le
 //! côté public des invités (adresse, certificat, ports, relais TURN) ; les invitations ; les
 //! qualités ; l'e-mail ; l'Off.
 use axum::{
@@ -25,19 +25,50 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/strata/inputs/{id}", put(set_input))
 }
 
-/// L'image du retour de chaque canal (une source du Core), la même que dans Réglages › Call :
-/// le Core la montre et la change (Réglages › Call › Flux). Un invité sur le canal la voit.
-async fn inputs(State(app): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
+/// Le retour de chaque canal, deux entrées routées par le Core (Flux › Gestion des flux) : son
+/// image (`<n>`) et son son (`a<n>` ; aucune source : le son de l'image). Un invité sur le canal
+/// les reçoit.
+async fn inputs(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    me: User,
+) -> ApiResult<Json<Value>> {
     admin(&me)?;
+    let fr = is_fr(&headers);
+    let a = app.clone();
+    let sources = crate::blocking(move || {
+        if a.demo.is_some() {
+            Vec::new()
+        } else {
+            a.core.sources()
+        }
+    })
+    .await?;
     let s = app.settings();
     let b = app.hub.board.lock().unwrap().clone();
-    let l: Vec<Value> = (1..=CHANNELS as u8)
-        .map(|n| {
-            json!({ "id": n.to_string(), "name": format!("Call {n}"), "source": s.channel(n).ret_video,
-                "kinds": ["video"], "busy": b.on(n).is_some() })
-        })
-        .collect();
+    let sound = if fr { "son" } else { "sound" };
+    let mut l: Vec<Value> = Vec::new();
+    for n in 1..=CHANNELS as u8 {
+        let c = s.channel(n);
+        let busy = b.on(n).is_some();
+        l.push(
+            json!({ "id": n.to_string(), "name": format!("Call {n}"), "source": c.ret_video,
+            "kinds": ["video"], "busy": busy }),
+        );
+        l.push(json!({ "id": format!("a{n}"), "name": format!("Call {n} · {sound}"),
+            "source": crate::engine::sound_source(&sources, &c.ret_audio), "kinds": ["audio"], "busy": busy }));
+    }
     Ok(Json(json!({ "inputs": l })))
+}
+
+/// Une entrée : (le canal, son son plutôt que son image).
+fn input_of(id: &str) -> Option<(u8, bool)> {
+    let (audio, n) = match id.strip_prefix('a') {
+        Some(n) => (true, n),
+        None => (false, id),
+    };
+    let n = n.parse::<u8>().ok()?;
+    (1..=CHANNELS as u8).contains(&n).then_some((n, audio))
 }
 
 #[derive(Deserialize)]
@@ -48,7 +79,7 @@ struct InputPut {
     force: bool,
 }
 
-/// Le Core donne au retour d'un canal une source (vide : aucune).
+/// Le Core donne à l'image ou au son du retour d'un canal une source (vide : aucune).
 async fn set_input(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
@@ -56,21 +87,24 @@ async fn set_input(
     Json(p): Json<InputPut>,
 ) -> ApiResult<StatusCode> {
     admin(&me)?;
-    let n = id
-        .parse::<u8>()
-        .ok()
-        .filter(|n| (1..=CHANNELS as u8).contains(n))
-        .ok_or((StatusCode::NOT_FOUND, format!("no such input: {id}")))?;
+    let (n, audio) =
+        input_of(&id).ok_or((StatusCode::NOT_FOUND, format!("no such input: {id}")))?;
     if !p.force && app.hub.board.lock().unwrap().on(n).is_some() {
         return Err((StatusCode::CONFLICT, "on air".into()));
     }
     let mut s = (*app.settings()).clone();
-    s.channels[n as usize - 1].ret_video = p.source.trim().to_string();
+    let c = &mut s.channels[n as usize - 1];
+    let key = p.source.trim().to_string();
+    if audio {
+        c.ret_audio = key.clone();
+    } else {
+        c.ret_video = key.clone();
+    }
     app.set_settings(s)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let what = if audio { "sound" } else { "picture" };
     tracing::info!(
-        "Call {n}: return {:?} (set in the Core by {})",
-        p.source.trim(),
+        "Call {n}: return {what} {key:?} (set in the Core by {})",
         me.display
     );
     app.changed();
@@ -107,12 +141,10 @@ fn keep(mut opts: Vec<Value>, used: impl Iterator<Item = String>, fr: bool) -> V
 /// Ce que les listes du Core proposent.
 #[derive(Default)]
 struct Choices {
-    videos: Vec<(String, String)>,
-    sounds: Vec<(String, String)>,
     flows_in: Vec<(String, String)>,
     flows_out: Vec<(String, String)>,
     sends: Vec<(String, String)>,
-    /// Ce que le Core n'a pas pu dire (les sources, les destinations, les flux) : quoi, pourquoi.
+    /// Ce que le Core n'a pas pu dire (les flux, les envois) : quoi, pourquoi.
     errors: Vec<(&'static str, String)>,
 }
 
@@ -121,35 +153,12 @@ fn choices(app: &App) -> Choices {
     if app.demo.is_some() {
         return c;
     }
-    let (sources, err) = app.core.sources_checked();
-    c.errors.extend(err.map(|e| ("sources", e)));
-    for s in &sources {
-        let label = if s.label.is_empty() {
-            s.key.clone()
-        } else {
-            s.label.clone()
-        };
-        if s.video.is_some() {
-            c.videos.push((s.key.clone(), label.clone()));
-        }
-        for (i, a) in s.audio.iter().enumerate() {
-            let l = if s.audio.len() > 1 {
-                format!("{label} · {}", i + 1)
-            } else {
-                label.clone()
-            };
-            c.sounds.push((a.clone(), l));
-        }
-    }
     if let Err(e) = app.core.shared() {
         c.errors.push(("flux son", e));
     }
     for f in app.core.audio_flows() {
         let l = format!("{} ({} c.)", f.label, f.channels);
         if f.input {
-            if !c.sounds.iter().any(|x| x.0 == f.name) {
-                c.sounds.push((f.name.clone(), f.label.clone()));
-            }
             c.flows_in.push((f.name, l));
         } else {
             c.flows_out.push((f.name, l));
@@ -216,12 +225,6 @@ fn doc(app: &App, fr: bool) -> Value {
     let s = app.settings();
     let c = choices(app);
     let none = || opt("", "—");
-    let mut videos = vec![none()];
-    videos.extend(c.videos.iter().map(|(v, l)| opt(v, l)));
-    let videos = keep(videos, s.channels.iter().map(|x| x.ret_video.clone()), fr);
-    let mut sounds = vec![opt("", w("Built in", "Intégré"))];
-    sounds.extend(c.sounds.iter().map(|(v, l)| opt(v, l)));
-    let sounds = keep(sounds, s.channels.iter().map(|x| x.ret_audio.clone()), fr);
     let mut rx = vec![none()];
     rx.extend(c.flows_in.iter().map(|(v, l)| opt(v, l)));
     let rx = keep(rx, s.channels.iter().map(|x| x.mx_rx.clone()), fr);
@@ -260,8 +263,6 @@ fn doc(app: &App, fr: bool) -> Value {
                 "title": format!("Call {n}"), "icon": "cast",
                 "fields": [
                     { "key": format!("ch{n}Tsl"), "type": "number", "label": w("TSL index (0: none)", "Index TSL (0 : aucun)"), "value": x.tsl, "min": 0, "max": 65535, "step": 1 },
-                    sel_value(&format!("ch{n}RetVideo"), w("Return video", "Retour vidéo"), &videos, &x.ret_video),
-                    sel_value(&format!("ch{n}RetAudio"), w("Return sound", "Retour son"), &sounds, &x.ret_audio),
                 ],
             })
         })
@@ -438,7 +439,7 @@ fn err(fr: bool, en: &str, f: &str) -> (StatusCode, Json<Value>) {
     )
 }
 
-/// Un réglage d'un canal : `ch2RetVideo` → (2, "RetVideo").
+/// Un réglage d'un canal : `ch2MxRx` → (2, "MxRx").
 fn per_channel(key: &str) -> Option<(usize, &str)> {
     let rest = key.strip_prefix("ch")?;
     let d = rest.find(|c: char| !c.is_ascii_digit())?;
@@ -474,8 +475,6 @@ fn apply(
                 for (i, r) in rows.iter().take(CHANNELS).enumerate() {
                     let c = &mut s.channels[i];
                     if k == "channels" {
-                        c.ret_video = text(&r["retVideo"]);
-                        c.ret_audio = text(&r["retAudio"]);
                         c.tsl = num(&r["tsl"]).unwrap_or(0.0).max(0.0) as u32;
                     } else {
                         c.mx_rx = text(&r["mxRx"]);
@@ -489,8 +488,6 @@ fn apply(
                 let (n, field) = per_channel(k).unwrap_or_default();
                 let c = &mut s.channels[n - 1];
                 match field {
-                    "RetVideo" => c.ret_video = text(v),
-                    "RetAudio" => c.ret_audio = text(v),
                     "Tsl" => c.tsl = num(v).unwrap_or(0.0).max(0.0) as u32,
                     "MxRx" => c.mx_rx = text(v),
                     "MxRxCh" => c.mx_rx_ch = num(v).unwrap_or(1.0).max(1.0) as u32,
@@ -617,12 +614,17 @@ mod tests {
         assert_eq!(s.smtp_pass, "s3cret");
         assert_eq!(s.public_url, "https://call.exemple.fr");
         assert_eq!(s.rate(), (50, 1));
+        // Le retour se route dans le Core (`/strata/inputs`), plus ici.
         let v = json!({ "ch2RetVideo": "pattern/mire1", "ch2RetAudio": "2110/son", "ch4Tsl": 7, "ch3MxTxCh": "3", "ch9Output": "x" });
         apply(&mut s, v.as_object().unwrap(), true).unwrap();
-        assert_eq!(s.channels[1].ret_video, "pattern/mire1");
-        assert_eq!(s.channels[1].ret_audio, "2110/son");
+        assert_eq!(s.channels[1].ret_video, "");
+        assert_eq!(s.channels[1].ret_audio, "");
         assert_eq!((s.channels[3].tsl, s.channels[2].mx_tx_ch), (7, 3));
         assert_eq!(per_channel("ch12x"), None);
+        assert_eq!(input_of("3"), Some((3, false)));
+        assert_eq!(input_of("a2"), Some((2, true)));
+        assert_eq!(input_of("a9"), None);
+        assert_eq!(input_of("x"), None);
         let bad = json!({ "publicUrl": "call.exemple.fr" });
         assert!(apply(&mut s, bad.as_object().unwrap(), true).is_err());
         let bad = json!({ "publicBind": "dmz" });

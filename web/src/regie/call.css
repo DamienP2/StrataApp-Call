@@ -183,3 +183,10 @@ body { background: var(--bg); }
 .cl-link .cl-ell { flex: 1; }
 .cl-ft .cl-ib { flex: none; }
 .cl-ft .cl-ib + .cl-ib { margin-left: 0; }
+
+/* Le retour d'un canal, routé dans le Core : lu, un lien vers sa ligne. */
+.cl-kv dd.cl-flow { display: flex; align-items: center; gap: 6px; }
+.cl-flow .cl-ell { flex: 1; }
+.cl-flow-a { flex: none; width: 22px; height: 20px; border-radius: 6px; display: inline-grid; place-items: center; color: var(--text-3); }
+.cl-flow-a:hover { background: var(--panel-3); color: var(--text); }
+.cl-flow-a svg { width: 14px; height: 14px; }
