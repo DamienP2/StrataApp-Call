@@ -42,6 +42,22 @@ const ok = (c, m) => {
 
   // La régie.
   const r = await regie.newPage();
+  // Les images en direct reçues, par case (0 à 3 l'invité, 4 à 7 le retour).
+  await r.addInitScript(() => {
+    window.__pics = Array(8).fill(0);
+    const W = window.WebSocket;
+    window.WebSocket = class extends W {
+      constructor(u) {
+        super(u);
+        if (String(u).endsWith('/api/pictures')) this.addEventListener('message', (e) => window.__pics[new Uint8Array(e.data)[0]]++);
+      }
+    };
+  });
+  const perSecond = async () => {
+    const a = await r.evaluate(() => [...window.__pics]);
+    await r.waitForTimeout(4000);
+    return (await r.evaluate(() => window.__pics)).map((x, i) => (x - a[i]) / 4);
+  };
   watch(r, 'régie');
   await r.goto(APP + '/');
   await r.waitForSelector('.cl-ch');
@@ -62,6 +78,18 @@ const ok = (c, m) => {
   ok(/plus connecté/.test(gone), `placer un invité parti : « ${gone} »`);
   await api('POST', '/api/channels/1/hang').catch(() => {});
   const inv = await api('POST', '/api/invites', { name: 'Léa Garnier', show: 'Essai', target: 0, fmt: '16:9', opens: 'now', closes: '120', send: 'none' });
+
+  // Le retour du canal 4, libre, choisi sur son canal : le lien du Routage, son image en direct.
+  await core('PUT', '/api/apps/call/inputs/4', { source: '', force: true });
+  await r.waitForTimeout(1500);
+  const free = r.locator('.cl-ch').nth(3);
+  await free.locator('.cl-drop').first().click();
+  await r.locator('.st-dd-opt', { hasText: SOURCE }).first().click();
+  await r.waitForTimeout(3000);
+  const linked = (await core('GET', '/api/apps/call/inputs')).inputs.find((i) => i.id === '4').source;
+  ok(linked === src.key, `source choisie sur le canal 4 : ${linked} dans le Routage`);
+  let fps = await perSecond();
+  ok(fps[7] > 15, `retour du canal libre en direct (${fps[7]} images/s)`);
 
   // L'invité, sans compte.
   const phone = await b.newContext({ viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true, userAgent: UA, locale: 'fr-FR', ignoreHTTPSErrors: true });
@@ -96,6 +124,9 @@ const ok = (c, m) => {
   ok(c.retLive, 'retour image en marche');
   console.log('à voir sur le canal :', JSON.stringify(c.issues));
   await p.waitForTimeout(3000);
+  fps = await perSecond();
+  ok(fps[0] > 8 && fps[4] > 8, `en direct, images/s : invité ${fps[0]}, son retour ${fps[4]}, retour du canal libre ${fps[7]}`);
+  await r.screenshot({ path: `${OUT}/p-canaux.png` });
   const inb = await p.evaluate(async () => {
     const pc = window.__pcs[window.__pcs.length - 1];
     const out = {};

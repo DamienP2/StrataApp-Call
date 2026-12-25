@@ -20,6 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::pictures::{guest_slot, return_slot, Pictures};
 use crate::{
     engine::Fluidity,
     image,
@@ -217,10 +218,10 @@ impl Feed {
     }
 
     /// Une image décodée.
-    pub fn push_frame(&self, frame: Vec<u8>) {
+    pub fn push_frame(&self, frame: impl Into<Arc<Vec<u8>>>) {
         let mut q = self.frames.lock().unwrap();
         let before = q.skipped();
-        q.push(Arc::new(frame));
+        q.push(frame.into());
         self.stats.add_skipped(q.skipped() - before);
         drop(q);
         *self.arrived.lock().unwrap() = Some(Instant::now());
@@ -291,6 +292,7 @@ impl Ingest {
         peer: Arc<Peer>,
         tmp: &Path,
         stats: Arc<Fluidity>,
+        pictures: Arc<Pictures>,
     ) -> Result<Ingest, String> {
         let mime = peer
             .video_mime
@@ -357,6 +359,8 @@ impl Ingest {
                             last_thumb = Instant::now();
                             *feed.thumb.lock().unwrap() = image::thumb_jpeg(&buf, W, H);
                         }
+                        let buf = Arc::new(buf);
+                        pictures.offer(guest_slot(n), &buf, W, H);
                         feed.push_frame(buf);
                     }
                 })
@@ -443,6 +447,7 @@ impl Return {
         peer: Arc<Peer>,
         src: ReturnSrc,
         mxl: Option<Arc<strata_mxl::Mxl>>,
+        pictures: Arc<Pictures>,
     ) -> Result<Return, String> {
         let stop = Arc::new(AtomicBool::new(false));
         // Le son : float32 → Opus → RTP → la piste.
@@ -524,7 +529,7 @@ impl Return {
                 .name(format!("call{n}-ret-video"))
                 .spawn(move || {
                     let Some(id) = id else { return };
-                    return_video(n, &mxl, id, vport, src, &stop, &thumb, &live);
+                    return_video(n, &mxl, id, vport, src, &stop, &thumb, &live, &pictures);
                 })
                 .map_err(|e| e.to_string())?;
         }
@@ -556,10 +561,10 @@ fn return_video(
     stop: &AtomicBool,
     thumb: &Mutex<Option<Vec<u8>>>,
     live: &AtomicU64,
+    pictures: &Pictures,
 ) {
     let mut follow = strata_mxl::Follow::new(id);
     let mut v210 = Vec::new();
-    let mut uyvy = Vec::new();
     let mut enc: Option<(Proc, ChildStdin, (usize, usize))> = None;
     let mut last_thumb = Instant::now() - Duration::from_secs(1);
     let period = Duration::from_millis(40);
@@ -580,15 +585,8 @@ fn return_video(
         if !r.latest_into(Duration::from_secs(1), &mut v210) {
             continue;
         }
-        let stride = strata_mxl::v210_stride(w as u32);
-        uyvy.resize(w * h * 2, 0);
-        for y in 0..h {
-            strata_mxl::v210_to_uyvy(
-                &v210[y * stride..(y + 1) * stride],
-                &mut uyvy[y * w * 2..(y + 1) * w * 2],
-                w,
-            );
-        }
+        let uyvy = Arc::new(crate::pictures::uyvy(&v210, w, h));
+        pictures.offer(return_slot(n), &uyvy, w, h);
         if last_thumb.elapsed() >= Duration::from_millis(500) {
             last_thumb = Instant::now();
             *thumb.lock().unwrap() = image::thumb_jpeg(&uyvy, w, h);

@@ -18,13 +18,15 @@ régie (navigateur, derrière le Core) ──► écouteur INTERNE (STRATA_APP_B
                                                              └─► destination du Core « Call n »
 ```
 
-**Flux : seulement dans le Routage du Core.** Call ne propose aucun choix de source ni de
-destination. Entrées (`/strata/inputs`) : `<n>` (image du retour), `a<n>` (son du retour) et, en
+**Flux : les liens du Routage du Core.** Call ne garde aucun choix à lui. La page Canaux montre et
+change la source de ses entrées (droit `call.channels`) par le Core : `GET /api/sources` lit
+`/api/apps/call/inputs`, `POST /api/sources/<entrée>` y fait un `PUT` (Core ≥ 0.5.203, `X-Strata-App`
+depuis la machine), et le Core le dit à Call (`PUT /strata/inputs/<entrée>`) : le même lien que dans
+le Routage, les mêmes refus (boucle). Les destinations : seulement dans le Routage. Entrées (`/strata/inputs`) : `<n>` (image du retour), `a<n>` (son du retour) et, en
 mode Matrice, `mx` (la matrice ; chaque canal y entend sa voie `mx_rx_ch`). Sorties
 (`/strata/outputs`) : les canaux `1`…`4` et, en mode Matrice, `mx` (`call/matrix/audio` : le
 micro de chaque invité sur sa voie `mx_tx_ch`, mélangés s'ils partagent une voie ; autant de
-voies que la dernière réglée, ou que le flux ST 2110 son relié). La régie montre chaque source en
-lecture, un lien vers son port (`<Core>/reglages/flux/routage#i:call/<entrée>`). Seuls les numéros de voie restent dans Réglages › Call › Intercom.
+voies que la dernière réglée, ou que le flux ST 2110 son relié). Seuls les numéros de voie restent dans Réglages › Call › Intercom.
 
 - **Deux écouteurs.** L'interne (`STRATA_APP_BIND`, 127.0.0.1:8107 par défaut) : la régie, le
   Core, l'API interne. Le public (`publicBind`:`httpsPort`, HTTPS obligatoire) : seulement la page
@@ -76,6 +78,12 @@ lecture, un lien vers son port (`<Core>/reglages/flux/routage#i:call/<entrée>`)
   régie, `channels[].fluidity` : `late`, `holes` (image), `repeated`, `skipped`, `underruns`
   (invité), `audioLate`, `audioHoles`, `realtime` ; la carte du canal montre « Sortie » quand il y
   a des trous, des retards ou des coupures de son.
+- **Images en direct** (`pictures.rs`, `/api/pictures`, un WebSocket par page) : l'invité (cases
+  0 à 3) et le retour (4 à 7) de chaque canal, JPEG de 640 de large à chaque image (≈ 3 ms de
+  calcul), un fil par case, rien quand aucune page visible ne regarde. La page répond à chaque
+  image : 16 en route au plus, une page lente en saute. Le retour d'un canal libre est lu par
+  `call-retours-libres`. `/api/channels/<n>/preview` et `/return` (une image) servent en attendant
+  le direct, et à la démo.
 - **Ce qui ne marche pas se voit.** Chaque canal occupé a `issues` dans l'état de la régie
   (`api::issues`, affichées sur le canal) : liaison média, image de l'invité (réception, décodage),
   retour (source absente ou sans image, MXL), sortie (pas de destination « Call n », refus du

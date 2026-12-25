@@ -7,7 +7,7 @@ access = "/strata/access"
 settings = "/strata/settings"
 
 [requires]
-core = ">=0.5.160, <1"
+core = ">=0.5.203, <1"
 
 [run]
 command = "bin/strata-call"
@@ -129,7 +129,7 @@ default = true
 [[rights]]
 id = "call.channels"
 group = "Call"
-name = "Placer et raccrocher les invités, piloter leur équipement"
+name = "Placer et raccrocher les invités, piloter leur équipement, choisir leur retour"
 default = true
 
 [[rights]]

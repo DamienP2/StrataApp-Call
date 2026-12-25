@@ -1,14 +1,16 @@
 // La page Canaux : les invités en attente à gauche, les quatre canaux à droite. On glisse un invité
 // vers un canal (échange si occupé), d'un canal à l'autre, ou on le remet en attente. Les flux
-// (retour, son du retour, matrice, sorties) se relient dans le Routage du Core, les réglages sont
-// dans Réglages › Call : ici, seulement les gestes.
+// se relient dans le Routage du Core ; la source d'un retour et de la matrice se choisit aussi ici,
+// c'est le même lien. Les réglages sont dans Réglages › Call : ici, seulement les gestes.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Ellipsis, Headphones, Mic, MicOff, PhoneOff, Plus, SlidersHorizontal, Video, VideoOff, Volume2, Wifi } from 'lucide-react';
-import { confirmDialog, toast } from '@strata/ui';
+import { Headphones, Mic, MicOff, PhoneOff, Plus, SlidersHorizontal, Video, VideoOff, Volume2, Wifi } from 'lucide-react';
+import { confirmDialog, Dropdown, toast } from '@strata/ui';
 import { api } from './api';
 import { Equipment } from './Equipment';
 import { send, useLive } from './live';
 import { listen as openSound, talk as openMic } from './intercom';
+import { LivePicture } from './pictures';
+import { choices, link, useSources, type Sources } from './sources';
 import type { Channel, Check, Fmt, Guest, Me, State } from './types';
 
 type Tab = 'all' | 'pgm' | 'wait' | 'test';
@@ -158,6 +160,8 @@ export function Channels({ s, me, onInvite }: { s: State; me: Me; onInvite: () =
   const [ear, setEar] = useState<Set<number>>(new Set());
   const builtin = s.mode === 'builtin';
   const canMove = me.rights.channels;
+  const sources = useSources(canMove);
+  const mx = s.channels[0];
 
   // L'intercom intégré : ce que la régie dit et écoute part au serveur à chaque changement.
   useEffect(() => {
@@ -187,6 +191,12 @@ export function Channels({ s, me, onInvite }: { s: State; me: Me; onInvite: () =
             <Headphones size={17} />
             Parler à tous
           </HoldButton>
+        )}
+        {!builtin && mx && (
+          <div className="cl-mx">
+            <span className="cl-l">Matrice</span>
+            <Dropdown className="cl-drop" title="Matrice" value={mx.mxKey} options={choices(sources.sound, 'Aucune', mx.mxKey, mx.mx)} disabled={!canMove} onChange={(v) => link('mx', v)} />
+          </div>
         )}
         <span className="cl-sp" />
         <AccessWarning s={s} />
@@ -243,6 +253,7 @@ export function Channels({ s, me, onInvite }: { s: State; me: Me; onInvite: () =
                 key={c.n}
                 c={c}
                 me={me}
+                sources={sources}
                 builtin={builtin}
                 talking={talk.has(c.n)}
                 listening={ear.has(c.n)}
@@ -327,9 +338,95 @@ function Meter({ n, mute }: { n: number; mute: boolean }) {
   );
 }
 
+/** L'image en direct d'un canal ou de son retour ; `poll`, une image par seconde, tant que le direct
+ * n'est pas là. */
+function Picture({ slot, poll }: { slot: number; poll?: string }) {
+  const [live, setLive] = useState(false);
+  return (
+    <>
+      {!live && poll && <LiveImg src={poll} every={1000} />}
+      <LivePicture slot={slot} onLive={setLive} />
+    </>
+  );
+}
+
+/** Couper la caméra ou le micro de l'invité ; les rallumer lui demande son accord. */
+function DeviceButton({ g, k, can }: { g: Guest; k: 'cam' | 'mic'; can: boolean }) {
+  const on = k === 'cam' ? g.cam : g.mic;
+  const ask = g.asking.includes(k);
+  const name = k === 'cam' ? 'la caméra' : 'le micro';
+  const [On, Off] = k === 'cam' ? [Video, VideoOff] : [Mic, MicOff];
+  return (
+    <button
+      type="button"
+      className={`cl-dv ${ask ? 'ask' : on ? '' : 'off'}`}
+      title={ask ? 'Demande envoyée' : on ? `Couper ${name}` : `Demander ${name}`}
+      disabled={!can || ask}
+      onClick={() => void api('POST', `/api/guests/${g.id}/device`, { k, on: !on }).catch((e: Error) => toast(e.message, 'error'))}
+    >
+      {on ? <On /> : <Off />}
+    </button>
+  );
+}
+
+function DeviceSelect({ g, k, can }: { g: Guest; k: 'cam' | 'mic'; can: boolean }) {
+  const list = k === 'cam' ? g.caps.cams : g.caps.mics;
+  const id = k === 'cam' ? g.eq.camId : g.eq.micId;
+  return (
+    <Dropdown
+      className="cl-drop"
+      title={k === 'cam' ? 'Caméra' : 'Micro'}
+      value={id || list[0]?.id || ''}
+      options={list.map((d) => ({ value: d.id, label: d.label }))}
+      placeholder="—"
+      disabled={!can || !list.length}
+      onChange={(v) => void api('POST', `/api/guests/${g.id}/eq`, k === 'cam' ? { camId: v } : { micId: v }).catch((e: Error) => toast(e.message, 'error'))}
+    />
+  );
+}
+
+function Gain({ c, can, patch }: { c: Channel; can: boolean; patch: (b: Record<string, unknown>) => void }) {
+  const [gain, setGain] = useState(c.gain);
+  const editing = useRef(false);
+  useEffect(() => {
+    if (!editing.current) setGain(c.gain);
+  }, [c.gain]);
+  return (
+    <div className="cl-lvl">
+      <Meter n={c.n} mute={c.mute} />
+      <input
+        className="cl-fader"
+        type="range"
+        min={-40}
+        max={12}
+        step={0.5}
+        value={gain}
+        disabled={!can}
+        title="Gain"
+        onPointerDown={() => (editing.current = true)}
+        onPointerUp={() => (editing.current = false)}
+        onChange={(e) => {
+          const v = Number(e.target.value);
+          setGain(v);
+          patch({ gain: v });
+        }}
+        onDoubleClick={() => {
+          setGain(0);
+          patch({ gain: 0 });
+        }}
+      />
+      <span className="cl-mono cl-t2">
+        {gain > 0 ? '+' : ''}
+        {gain.toFixed(1).replace('.', ',')} dB
+      </span>
+    </div>
+  );
+}
+
 function ChannelCard({
   c,
   me,
+  sources,
   builtin,
   talking,
   listening,
@@ -339,6 +436,7 @@ function ChannelCard({
 }: {
   c: Channel;
   me: Me;
+  sources: Sources;
   builtin: boolean;
   talking: boolean;
   listening: boolean;
@@ -346,160 +444,23 @@ function ChannelCard({
   onListen: () => void;
   onEquipment: () => void;
 }) {
-  const [ret, setRet] = useState(false);
-  const [gain, setGain] = useState(c.gain);
-  const editing = useRef(false);
-  useEffect(() => {
-    if (!editing.current) setGain(c.gain);
-  }, [c.gain]);
   const [over, dropProps] = useDrop(c.n, me.rights.channels);
   const g = c.guest;
   const can = me.rights.channels;
-  const patch = (b: Record<string, unknown>) => api('POST', `/api/channels/${c.n}`, b).catch((e: Error) => toast(e.message, 'error'));
-  const fmt = (
-    <Seg<Fmt> value={c.fmt} options={['16:9', '9:16']} disabled={!can} onChange={(f) => void patch({ fmt: f })} />
-  );
-  const retLabel = [c.ret, c.retAudio].filter(Boolean).join(' · ');
-  if (!g) {
-    return (
-      <div className={`cl-ch ${over ? 'over' : ''}`} {...dropProps}>
-        <div className="cl-hd">
-          <span className="cl-num">{c.n}</span>
-          <b className="cl-muted cl-normal">Libre</b>
-        </div>
-        <div className="cl-vid empty">
-          <span>{c.awaited ? `Auto · ${c.awaited}` : 'Libre'}</span>
-        </div>
-        <div className="cl-bd">
-          <dl className="cl-kv">
-            <dt>Format</dt>
-            <dd>{fmt}</dd>
-            <Returns c={c} me={me} />
-          </dl>
-        </div>
-        <div className="cl-ft">
-          <span className="cl-tag">{c.output}</span>
-        </div>
-      </div>
-    );
-  }
-  const net = netLine(g);
-  const fluid = fluidLine(c.fluidity);
+  const patch = (b: Record<string, unknown>) => void api('POST', `/api/channels/${c.n}`, b).catch((e: Error) => toast(e.message, 'error'));
+  const fluid = g ? fluidLine(c.fluidity) : '';
   return (
     <div className={`cl-ch ${over ? 'over' : ''}`} {...dropProps}>
       <div className="cl-hd">
-        <span className="cl-num">{c.n}</span>
-        <b className="cl-ell">{g.name}</b>
-        <span className="cl-sp" />
+        <span className="cl-num" title={c.output}>
+          {c.n}
+        </span>
+        <b className={`cl-ell ${g ? '' : 'cl-muted cl-normal'}`}>{g ? g.name : 'Libre'}</b>
+        {g && <span className="cl-muted cl-small cl-ell">{g.device}</span>}
         <Tally t={c.tally} />
-      </div>
-      <div className={`cl-vid ${c.fmt === '9:16' ? 'tall' : ''}`} {...drag(g.id, can)}>
-        {ret ? (
-          <>
-            {c.retLive ? <LiveImg src={`/api/channels/${c.n}/return`} every={1000} /> : <div className="cl-camoff" />}
-            {retLabel && (
-              <div className="cl-fmt">
-                <span className="cl-tl off">{retLabel}</span>
-              </div>
-            )}
-          </>
-        ) : (
-          <>
-            {g.cam && c.live ? <LiveImg src={`/api/channels/${c.n}/preview`} every={1000} /> : <div className="cl-camoff">{g.cam ? null : <VideoOff />}</div>}
-            {wrongWay(g, c.fmt) && (
-              <div className="cl-fmt">
-                <span className="cl-tl warn">{c.fmt === '16:9' ? 'Vertical' : 'Horizontal'}</span>
-              </div>
-            )}
-            <div className="cl-q">
-              <span className={`cl-dot ${dot(g.net)}`} />
-              {res(g)}
-            </div>
-          </>
-        )}
-        <button type="button" className={`cl-vt ${ret ? 'on' : ''}`} onClick={() => setRet((r) => !r)}>
-          Retour
-        </button>
-      </div>
-      <div className="cl-bd">
-        {!!c.issues?.length && (
-          <div className="cl-issues">
-            {c.issues.map((x) => (
-              <div key={x}>
-                <span className="cl-dot warn" />
-                {x}
-              </div>
-            ))}
-          </div>
-        )}
-        <Checks g={g} />
-        <Meter n={c.n} mute={c.mute} />
-        <div className="cl-gain">
-          <input
-            className="cl-fader"
-            type="range"
-            min={-40}
-            max={12}
-            step={0.5}
-            value={gain}
-            disabled={!can}
-            title="Gain"
-            onPointerDown={() => (editing.current = true)}
-            onPointerUp={() => (editing.current = false)}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              setGain(v);
-              void patch({ gain: v });
-            }}
-            onDoubleClick={() => {
-              setGain(0);
-              void patch({ gain: 0 });
-            }}
-          />
-          <span className="cl-mono cl-t2">{gain > 0 ? '+' : ''}{gain.toFixed(1)} dB</span>
-        </div>
-        {builtin && (
-          <div className="cl-acts">
-            {me.rights.talk ? (
-              <HoldButton className="cl-act" active={talking} onChange={onTalk}>
-                <Headphones />
-                Parler
-              </HoldButton>
-            ) : (
-              <span />
-            )}
-            <button type="button" className={`cl-act ${listening ? 'on' : ''}`} onClick={onListen}>
-              <Volume2 />
-              Écouter
-            </button>
-            <button type="button" className={`cl-act ${c.mute ? 'mut' : ''}`} disabled={!can} onClick={() => void patch({ mute: !c.mute })}>
-              <MicOff />
-              Couper
-            </button>
-          </div>
-        )}
-        <dl className="cl-kv">
-          <dt>Format</dt>
-          <dd>{fmt}</dd>
-          {net && (
-            <>
-              <dt>Réseau</dt>
-              <dd className="cl-mono cl-t2 cl-small">{net}</dd>
-            </>
-          )}
-          {fluid && (
-            <>
-              <dt>Sortie</dt>
-              <dd className="cl-mono cl-t2 cl-small">{fluid}</dd>
-            </>
-          )}
-          <Returns c={c} me={me} />
-        </dl>
-      </div>
-      <div className="cl-ft">
-        <span className="cl-tag">{c.output}</span>
         <span className="cl-sp" />
-        {can && (
+        <Seg<Fmt> value={c.fmt} options={['16:9', '9:16']} disabled={!can} onChange={(f) => patch({ fmt: f })} />
+        {g && can && (
           <>
             <button type="button" className="cl-ib" title="Équipement" onClick={onEquipment}>
               <SlidersHorizontal />
@@ -509,7 +470,7 @@ function ChannelCard({
               className="cl-ib"
               title="Raccrocher"
               onClick={async () => {
-                if (c.tally === 'pgm' && !(await confirmDialog({ title: `Raccrocher ${g.name} ?`, message: 'Canal à l\'antenne', confirm: 'Raccrocher', danger: true }))) return;
+                if (c.tally === 'pgm' && !(await confirmDialog({ title: `Raccrocher ${g.name} ?`, message: "Canal à l'antenne", confirm: 'Raccrocher', danger: true }))) return;
                 api('POST', `/api/channels/${c.n}/hang`).catch((e: Error) => toast(e.message, 'error'));
               }}
             >
@@ -518,42 +479,91 @@ function ChannelCard({
           </>
         )}
       </div>
+      <div className="cl-two">
+        <div className="cl-col">
+          {g ? (
+            <>
+              <div className="cl-vid" {...drag(g.id, can)}>
+                {g.cam && c.live ? (
+                  <Picture key={g.id} slot={c.n - 1} poll={`/api/channels/${c.n}/preview`} />
+                ) : (
+                  <div className="cl-camoff">{g.cam ? null : g.asking.includes('cam') ? <span className="cl-asked">Demande envoyée</span> : <VideoOff />}</div>
+                )}
+                {wrongWay(g, c.fmt) && (
+                  <div className="cl-fmt">
+                    <span className="cl-tl warn">{c.fmt === '16:9' ? 'Vertical' : 'Horizontal'}</span>
+                  </div>
+                )}
+                <div className="cl-q">
+                  <span className={`cl-dot ${dot(g.net)}`} />
+                  {[res(g), netLine(g).replace(/(\d)\.(\d)/g, '$1,$2')].filter(Boolean).join(' · ')}
+                </div>
+              </div>
+              <div className="cl-line">
+                <DeviceButton g={g} k="cam" can={can} />
+                <DeviceSelect g={g} k="cam" can={can} />
+              </div>
+              <div className="cl-line">
+                <DeviceButton g={g} k="mic" can={can} />
+                <DeviceSelect g={g} k="mic" can={can} />
+              </div>
+              <Gain c={c} can={can} patch={patch} />
+            </>
+          ) : (
+            <div className="cl-vid empty">
+              <span>{c.awaited ? `Auto · ${c.awaited}` : 'Libre'}</span>
+            </div>
+          )}
+        </div>
+        <div className="cl-col">
+          <div className="cl-vid">
+            {c.retLive && <Picture key={c.retKey} slot={c.n + 3} poll={g || me.demo ? `/api/channels/${c.n}/return` : undefined} />}
+            <div className="cl-fmt">
+              <span className="cl-tl off">Retour</span>
+            </div>
+          </div>
+          <div className="cl-line">
+            <span className="cl-l">Image</span>
+            <Dropdown className="cl-drop" title="Image du retour" value={c.retKey} options={choices(sources.picture, 'Aucun', c.retKey, c.ret)} disabled={!can} onChange={(v) => link(String(c.n), v)} />
+          </div>
+          <div className="cl-line">
+            <span className="cl-l">Son</span>
+            <Dropdown className="cl-drop" title="Son du retour" value={c.soundKey} options={choices(sources.sound, 'Intégré', c.soundKey, c.retAudio)} disabled={!can} onChange={(v) => link(`a${c.n}`, v)} />
+          </div>
+          {builtin && g && (
+            <div className="cl-acts">
+              {me.rights.talk ? (
+                <HoldButton className="cl-act" active={talking} onChange={onTalk}>
+                  <Headphones />
+                  Parler
+                </HoldButton>
+              ) : (
+                <span />
+              )}
+              <button type="button" className={`cl-act ${listening ? 'on' : ''}`} onClick={onListen}>
+                <Volume2 />
+                Écouter
+              </button>
+              <button type="button" className={`cl-act ${c.mute ? 'mut' : ''}`} disabled={!can} onClick={() => patch({ mute: !c.mute })}>
+                <MicOff />
+                Couper
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+      {g && (!!c.issues?.length || fluid) && (
+        <div className="cl-issues">
+          {c.issues?.map((x) => (
+            <div key={x}>
+              <span className="cl-dot warn" />
+              {x}
+            </div>
+          ))}
+          {fluid && <div className="cl-mono">Sortie {fluid}</div>}
+        </div>
+      )}
     </div>
-  );
-}
-
-/** Le port d'une entrée de Call dans le Routage du Core, où se relie sa source. */
-function flowUrl(cockpit: string | null, input: string): string {
-  const path = `reglages/flux/routage#${encodeURIComponent(`i:call/${input}`)}`;
-  try {
-    return new URL(path, new URL(cockpit || '/', location.href)).toString();
-  } catch {
-    return `/${path}`;
-  }
-}
-
-/** Ce que l'invité reçoit (image, son, matrice), relié dans le Routage du Core : lu ici, un lien
- * vers son port. */
-function Returns({ c, me }: { c: Channel; me: Me }) {
-  const row = (label: string, value: string | null, input: string) => (
-    <>
-      <dt>{label}</dt>
-      <dd className="cl-flow">
-        <span className="cl-ell">{value || '—'}</span>
-        {me.user.admin && (
-          <a className="cl-flow-a" href={flowUrl(me.cockpit, input)} target="_top" title="Routage">
-            <Ellipsis />
-          </a>
-        )}
-      </dd>
-    </>
-  );
-  return (
-    <>
-      {row('Retour', c.ret, String(c.n))}
-      {row('Son', c.retAudio, `a${c.n}`)}
-      {c.mx !== null && row('Matrice', c.mx, 'mx')}
-    </>
   );
 }
 

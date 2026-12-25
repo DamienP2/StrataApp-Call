@@ -64,6 +64,10 @@ export interface Channel {
   output: string;
   ret: string | null;
   retAudio: string | null;
+  /** Les clés des sources reliées ('' : aucune). */
+  retKey: string;
+  soundKey: string;
+  mxKey: string;
   /** La source de l'entrée « Matrice » ('' : aucune) ; null : intercom intégré. */
   mx: string | null;
   awaited: string | null;

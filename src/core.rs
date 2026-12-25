@@ -141,6 +141,11 @@ impl Core {
                 .post(&url)
                 .header(APP_HEADER, app_id())
                 .send_empty(),
+            ("PUT", Some(b)) => self
+                .agent
+                .put(&url)
+                .header(APP_HEADER, app_id())
+                .send_json(b),
             ("DELETE", _) => self.agent.delete(&url).header(APP_HEADER, app_id()).call(),
             _ => return Err(format!("unsupported method {method}")),
         };
@@ -220,6 +225,25 @@ impl Core {
         }
     }
 
+    /// Ce que les entrées de Call peuvent prendre, comme dans le Routage du Core (ni ce que Call
+    /// écrit, ni ce qui ferait une boucle).
+    pub fn choices(&self) -> Result<Choices, String> {
+        let v = self.get(&format!("/api/apps/{}/inputs", app_id()))?;
+        Ok(choices(&v["sources"]))
+    }
+
+    /// Relie `source` à l'entrée `input` de Call (vide : aucune), le même lien que dans le Routage :
+    /// le Core vérifie, puis le dit à Call (`PUT /strata/inputs/<id>`).
+    pub fn link_input(&self, input: &str, source: &str) -> Result<(), String> {
+        let path = format!("/api/apps/{}/inputs/{}", app_id(), segment(input));
+        self.send(
+            "PUT",
+            &path,
+            Some(&json!({ "source": source, "force": true })),
+        )
+        .map(|_| ())
+    }
+
     pub fn runtime(&self) -> Result<Arc<Value>, String> {
         let path = format!("/api/apps/{}/runtime", app_id());
         self.cached(|c| &mut c.runtime, &path, Duration::from_secs(10))
@@ -283,6 +307,42 @@ impl Core {
     pub fn send_state(&self, id: &str) -> Result<Value, String> {
         self.get(&format!("/api/apps/{}/sends/{}", app_id(), segment(id)))
     }
+}
+
+/// Une source à choisir.
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub struct Choice {
+    pub key: String,
+    pub label: String,
+}
+
+/// Les sources à choisir pour une image, et pour un son.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct Choices {
+    pub picture: Vec<Choice>,
+    pub sound: Vec<Choice>,
+}
+
+/// Les sources de `GET /api/apps/call/inputs`, selon ce qu'elles portent.
+fn choices(sources: &Value) -> Choices {
+    let mut c = Choices::default();
+    for x in sources.as_array().into_iter().flatten() {
+        let Some(key) = x["key"].as_str().filter(|k| !k.is_empty()) else {
+            continue;
+        };
+        let label = x["label"].as_str().filter(|l| !l.is_empty()).unwrap_or(key);
+        let one = Choice {
+            key: key.into(),
+            label: label.into(),
+        };
+        if x["video"] == true {
+            c.picture.push(one.clone());
+        }
+        if x["audio"] == true {
+            c.sound.push(one);
+        }
+    }
+    c
 }
 
 /// Une source faite des flux de Call lui-même (ses canaux) : jamais un retour.
@@ -363,6 +423,19 @@ pub fn encode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choices_by_what_a_source_carries() {
+        let c = choices(&json!([
+            {"key": "2110in/pgm", "label": "PGM", "video": true, "audio": true},
+            {"key": "2110in/n1", "label": "", "video": false, "audio": true},
+            {"key": "", "label": "?", "video": true, "audio": true},
+        ]));
+        let names = |l: &[Choice]| l.iter().map(|x| x.label.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&c.picture), ["PGM"]);
+        assert_eq!(names(&c.sound), ["PGM", "2110in/n1"]);
+        assert_eq!(choices(&Value::Null), Choices::default());
+    }
 
     #[test]
     fn flows_and_destinations() {

@@ -4,14 +4,16 @@ Des invités en visio pour l'antenne, depuis leur navigateur (téléphone ou ord
 installer). Plugin du Core (port 8107), ouvert depuis Strata Core.
 
 - **Canaux** : quatre canaux. Les invités testés attendent à gauche ; on les glisse sur un canal
-  (échange si le canal est pris), d'un canal à l'autre ou en attente. Par canal : image, tally
-  ANTENNE / PRÉVISU, qualité du réseau, tests, vumètre, gain, format 16:9 | 9:16, « Retour » (ce
-  que l'invité voit vraiment), équipement de l'invité, raccrocher.
-- **Flux** : tout se relie dans le Routage du Core, rien ne se choisit dans Call. Les sorties :
+  (échange si le canal est pris), d'un canal à l'autre ou en attente. Par canal : son image et
+  son retour en direct, tally ANTENNE / PRÉVISU, qualité du réseau, format 16:9 | 9:16 ; sous
+  l'image, couper la caméra ou le micro (les rallumer demande l'accord de l'invité), les choisir,
+  vumètre et gain ; sous le retour, sa source d'image et de son. La source de la matrice, commune
+  aux quatre canaux, est en haut. Équipement de l'invité (zoom, exposition…), raccrocher.
+- **Flux** : tout se relie dans le Routage du Core ; la source d'un retour et de la matrice se choisit
+  aussi sur la page Canaux (c'est le même lien). Les sorties :
   chaque canal (« Call 1…4 » : l'image et le micro de l'invité) et, en mode Matrice, « Matrice »
   (le micro de chaque invité sur sa voie, vers un flux ST 2110 son). Les entrées : par canal
-  « Call n » et « Call n · son » (le retour) et, en mode Matrice, « Matrice ». La régie montre
-  chaque source, un lien vers son port.
+  « Call n » et « Call n · son » (le retour) et, en mode Matrice, « Matrice ».
 - **Retour** : par canal, une source vidéo et un son (aucune source : le son de l'image ; sinon
   une source séparée, un N-1), plus l'intercom par-dessus.
 - **Intercom** : « Matrice » (l'entrée et la sortie « Matrice » vont à la matrice d'ordres, chaque

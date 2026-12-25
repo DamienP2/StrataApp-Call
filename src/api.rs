@@ -30,6 +30,8 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/channels/{n}/hang", post(hang))
         .route("/api/channels/{n}/preview", get(preview))
         .route("/api/channels/{n}/return", get(return_preview))
+        .route("/api/sources", get(sources))
+        .route("/api/sources/{input}", post(set_source))
         .route("/api/guests/{id}/snap", get(snap))
         .route("/api/guests/{id}/eq", post(equipment))
         .route("/api/guests/{id}/device", post(device))
@@ -120,28 +122,39 @@ pub fn snapshot(app: &App) -> Value {
         .map(|n| {
             let c = &b.channels[n as usize - 1];
             let cfg = s.channel(n);
-            let (ret, ret_audio, mx) = match &app.demo {
-                Some(d) => d.labels(n, s.builtin()),
+            // Ce que ses entrées prennent : la clé de la source (vide : aucune) et son nom.
+            let (ret_key, sound_key, mx_key) = match &app.demo {
+                Some(d) => (
+                    d.source(&n.to_string()),
+                    d.source(&format!("a{n}")),
+                    d.source(crate::strata::MATRIX),
+                ),
                 None => (
-                    src_label(&cfg.ret_video),
-                    if cfg.ret_audio.is_empty() { Some("Intégré".to_string()) } else { src_label(&cfg.ret_audio).or_else(|| flow_label(&cfg.ret_audio)).or(Some(cfg.ret_audio.clone())) },
-                    // La source de l'entrée « Matrice » (vide : aucune) ; rien en mode Intégré.
-                    (!s.builtin()).then(|| {
-                        src_label(&s.matrix_in)
-                            .or_else(|| flow_label(&s.matrix_in))
-                            .unwrap_or_else(|| s.matrix_in.clone())
-                    }),
+                    cfg.ret_video.clone(),
+                    crate::engine::sound_source(&sources, &cfg.ret_audio),
+                    crate::engine::sound_source(&sources, &s.matrix_in),
                 ),
             };
+            let name = |k: &str| {
+                src_label(k)
+                    .or_else(|| flow_label(k))
+                    .unwrap_or_else(|| k.to_string())
+            };
+            let ret = (!ret_key.is_empty()).then(|| name(&ret_key));
+            let ret_audio = (!sound_key.is_empty()).then(|| name(&sound_key));
+            // La source de l'entrée « Matrice » (vide : aucune) ; rien en mode Intégré.
+            let mx = (!s.builtin()).then(|| name(&mx_key));
+            let on = b.on(n).is_some();
             json!({
                 "n": n,
                 "guest": b.on(n).map(gview),
                 "fmt": c.fmt, "gain": c.gain, "mute": c.mute, "tally": c.tally,
                 "output": crate::outputs::label(app, n),
                 "ret": ret, "retAudio": ret_audio, "mx": mx,
+                "retKey": ret_key, "soundKey": sound_key, "mxKey": mx_key,
                 "awaited": b.awaited(n).map(|g| g.name.clone()),
                 "live": app.demo.is_some() || app.media.feed(n).is_some_and(|f| f.live()),
-                "retLive": app.demo.is_some() || app.media.return_live(n),
+                "retLive": if app.demo.is_some() || !on { ret.is_some() } else { app.media.return_live(n) },
                 "issues": b.on(n).map(|g| issues(app, n, g, &sources, sources_err.as_deref())).unwrap_or_default(),
                 "fluidity": app.fluidity.view(n),
             })
@@ -433,6 +446,49 @@ async fn return_preview(
         .return_thumb(n)
         .map(jpeg)
         .ok_or((StatusCode::NOT_FOUND, "nothing".into()))
+}
+
+/// Les sources que la régie peut donner à un retour ou à la matrice.
+async fn sources(State(app): State<Arc<App>>, me: User) -> ApiResult<Json<crate::core::Choices>> {
+    forbid(&me, "call.channels")?;
+    if let Some(d) = &app.demo {
+        return Ok(Json(d.choices()));
+    }
+    crate::blocking(move || app.core.choices())
+        .await?
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))
+}
+
+#[derive(Deserialize)]
+struct SourceReq {
+    #[serde(default)]
+    source: String,
+}
+
+/// Donne sa source à une entrée de Call (`<n>` : l'image du retour, `a<n>` : son son, `mx` : la
+/// matrice) : le lien du Routage du Core, fait par lui.
+async fn set_source(
+    State(app): State<Arc<App>>,
+    me: User,
+    Path(input): Path<String>,
+    Json(r): Json<SourceReq>,
+) -> ApiResult<Json<Value>> {
+    forbid(&me, "call.channels")?;
+    if !crate::strata::is_input(&input) {
+        return Err((StatusCode::NOT_FOUND, "Cette entrée n'existe pas".into()));
+    }
+    tracing::info!("{} gave {:?} to input {input}", me.display, r.source);
+    if let Some(d) = &app.demo {
+        d.link_input(&input, &r.source);
+    } else {
+        let a = app.clone();
+        crate::blocking(move || a.core.link_input(&input, &r.source))
+            .await?
+            .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    }
+    app.changed();
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn snap(

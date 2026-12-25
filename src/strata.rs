@@ -96,6 +96,11 @@ fn input_of(id: &str) -> Option<Input> {
     })
 }
 
+/// Une entrée de Call porte-t-elle cet id ?
+pub fn is_input(id: &str) -> bool {
+    input_of(id).is_some()
+}
+
 #[derive(Deserialize)]
 struct InputPut {
     #[serde(default)]

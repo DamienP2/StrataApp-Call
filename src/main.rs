@@ -24,6 +24,7 @@ mod mos;
 mod off;
 mod outputs;
 mod pace;
+mod pictures;
 mod public;
 mod rt;
 mod rtc;
@@ -70,6 +71,8 @@ pub struct App {
     pub core: core::Core,
     pub hub: hub::Hub,
     pub media: channels::Media,
+    /// Les images en direct de la page Canaux.
+    pub pictures: Arc<pictures::Pictures>,
     /// Les compteurs de fluidité des canaux et du son.
     pub fluidity: engine::Meters,
     pub off: off::Off,
@@ -323,6 +326,7 @@ async fn main() {
             core: core::Core::new(&core_url),
             hub: hub::Hub::load(&data_dir),
             media: channels::Media::new(),
+            pictures: Arc::new(pictures::Pictures::new()),
             fluidity: engine::Meters::default(),
             off: off::Off::default(),
             outputs: outputs::Outputs::default(),
@@ -382,6 +386,7 @@ async fn main() {
                 .spawn(move || engine::run_video(a, n))
                 .expect("video thread");
         }
+        pictures::start(app.clone());
         if demo.is_none() {
             let a = app.clone();
             std::thread::Builder::new()
@@ -418,6 +423,7 @@ async fn main() {
         .merge(strata::routes())
         .merge(mos::routes())
         .merge(api::routes())
+        .merge(pictures::routes())
         .merge(ext::routes())
         .merge(signal::routes())
         // L'invité par le relais du Core (`[relay] public = ["/j/"]`), sans compte.

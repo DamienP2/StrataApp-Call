@@ -135,6 +135,8 @@ pub struct Demo {
     levels: Mutex<[f32; CHANNELS]>,
     rec: Mutex<Option<(u64, bool, String)>>,
     seed: Mutex<u64>,
+    /// La source choisie pour une entrée (`<n>`, `a<n>`, `mx`).
+    linked: Mutex<std::collections::BTreeMap<String, String>>,
 }
 
 fn person(l: &Look, vb: &str) -> String {
@@ -158,6 +160,7 @@ impl Demo {
             levels: Mutex::new([-20.0; CHANNELS]),
             rec: Mutex::new(None),
             seed: Mutex::new(7),
+            linked: Mutex::default(),
         }
     }
 
@@ -434,23 +437,57 @@ impl Demo {
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="st" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1a2a5a"/><stop offset="1" stop-color="#0a1024"/></linearGradient></defs><rect x="-200" y="-200" width="600" height="600" fill="url(#st)"/><rect x="-200" y="60" width="600" height="230" fill="#0b1330"/><circle cx="120" cy="30" r="22" fill="#2b4aa8" opacity=".35"/><path d="M14 90c2-18 12-26 26-26s24 8 26 26Z" fill="#2c3550"/><ellipse cx="40" cy="50" rx="11" ry="13" fill="#d8b090"/><path d="M29 48c0-10 5-15 11-15s12 5 11 15c-2-5-6-7-11-7s-9 2-11 7Z" fill="#3a2a20"/><rect x="88" y="16" width="60" height="38" rx="2" fill="#0d1530" stroke="#2a3560"/><path d="M106 54c1-9 6-13 12-13s11 4 12 13Z" fill="#4b5d8f"/><ellipse cx="118" cy="35" rx="6" ry="7.5" fill="#c9a48a"/><path d="M111.5 34c0-6 3-9 6.5-9s7 3 6.5 9c-1.5-3-3.5-4-6.5-4s-5 1-6.5 4Z" fill="#3b2a20"/><rect x="-200" y="74" width="600" height="16" fill="rgba(225,29,72,.9)"/><text x="6" y="85" fill="#fff" font-size="7" font-weight="700" font-family="Inter,system-ui">CLAIRE MARTIN · LYON</text></svg>"##.into()
     }
 
-    /// Ce que montrent les canaux en lecture seule : le retour, son son, l'intercom.
-    pub fn labels(&self, n: u8, builtin: bool) -> (Option<String>, Option<String>, Option<String>) {
-        let ret = if n == 2 {
-            "PGM".to_string()
-        } else {
-            format!("Retour Call {n}")
+    /// La source d'une entrée de Call (`<n>`, `a<n>`, `mx`) ; vide : aucune (le son : celui de
+    /// l'image).
+    pub fn source(&self, input: &str) -> String {
+        if let Some(k) = self.linked.lock().unwrap().get(input) {
+            return k.clone();
+        }
+        match input {
+            "2" => "PGM".into(),
+            "a2" => "N-1 Call 2".into(),
+            "a1" | "a3" | "a4" => String::new(),
+            crate::strata::MATRIX => "Intercom".into(),
+            n => format!("Retour Call {n}"),
+        }
+    }
+
+    pub fn link_input(&self, input: &str, source: &str) {
+        self.linked
+            .lock()
+            .unwrap()
+            .insert(input.into(), source.into());
+    }
+
+    /// Les sources à choisir.
+    pub fn choices(&self) -> crate::core::Choices {
+        let of = |l: &[&str]| {
+            l.iter()
+                .map(|x| crate::core::Choice {
+                    key: x.to_string(),
+                    label: x.to_string(),
+                })
+                .collect()
         };
-        let audio = if n == 2 {
-            format!("N-1 Call {n}")
-        } else {
-            "Intégré".into()
-        };
-        (
-            Some(ret),
-            Some(audio),
-            (!builtin).then(|| "Intercom".to_string()),
-        )
+        crate::core::Choices {
+            picture: of(&[
+                "PGM",
+                "Retour Call 1",
+                "Retour Call 2",
+                "Retour Call 3",
+                "Retour Call 4",
+                "Kairos AUX 1",
+                "NDI Plateau",
+            ]),
+            sound: of(&[
+                "PGM",
+                "N-1 Call 1",
+                "N-1 Call 2",
+                "N-1 Call 3",
+                "N-1 Call 4",
+                "Intercom",
+            ]),
+        }
     }
 
     pub fn output(&self, n: u8) -> String {
