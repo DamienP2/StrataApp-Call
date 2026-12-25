@@ -3,6 +3,7 @@
 // `node relay.js tls` : TURN en TLS sur le port HTTPS (certificat de soi accepté pour l'essai).
 const TLS = process.argv[2] === 'tls';
 const { chromium } = require('playwright');
+const { passTest } = require('./visit.js');
 const R = 'http://127.0.0.1:8107';
 const api = async (m, p, b) => {
   const r = await fetch(R + p, { method: m, headers: b ? { 'content-type': 'application/json' } : {}, body: b ? JSON.stringify(b) : undefined });
@@ -29,11 +30,7 @@ const api = async (m, p, b) => {
   const p = await ctx.newPage();
   await p.goto(inv.link);
   await p.click('text=Commencer');
-  await p.click('button:has-text("Oui")');
-  await p.waitForSelector('button:has-text("Continuer"):not([disabled])', { timeout: 20000 });
-  await p.click('button:has-text("Continuer")');
-  await p.click('button:has-text("Oui")');
-  await p.waitForSelector('button:has-text("Continuer"):not([disabled])', { timeout: 40000 });
+  const net = await passTest(p);
   const info = await p.evaluate(async () => {
     const r = await window.__pc.getStats();
     let pair = null;
@@ -48,6 +45,6 @@ const api = async (m, p, b) => {
     return { servers: window.__ice, state: window.__pc.connectionState, local: l && `${l.candidateType} ${l.relayProtocol ?? ''} ${l.protocol}`, sent: pair && pair.bytesSent, recv: pair && pair.bytesReceived };
   });
   console.log('relais :', JSON.stringify(info));
-  console.log('réseau :', await p.locator('.g-big-text').innerText());
+  console.log('réseau :', net);
   await b.close();
 })().catch((e) => { console.error(e); process.exit(1); });

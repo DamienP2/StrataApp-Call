@@ -5,6 +5,7 @@
 // ce qui manque se lit sur le canal. Une source du Core avec image doit exister (une mire suffit).
 //   CORE=https://127.0.0.1 APP=https://127.0.0.1:18107 CORE_USER=… CORE_PASS=… SOURCE="Mire 1" node place.js <captures>
 const { chromium } = require('playwright');
+const { passTest } = require('./visit.js');
 const OUT = process.argv[2];
 const CORE = process.env.CORE || 'http://127.0.0.1:8080';
 const APP = process.env.APP || 'http://127.0.0.1:18107';
@@ -79,14 +80,7 @@ const ok = (c, m) => {
   await p.goto(inv.link);
   await p.waitForSelector('text=Bonjour Léa');
   await p.click('text=Commencer');
-  await p.waitForSelector('text=/Vous voyez-vous/');
-  await p.click('button:has-text("Oui")');
-  await p.waitForSelector('button:has-text("Continuer"):not([disabled])', { timeout: 20000 });
-  await p.click('button:has-text("Continuer")');
-  await p.waitForSelector('text=/Entendez-vous la musique/');
-  await p.click('button:has-text("Oui")');
-  await p.waitForSelector('button:has-text("Continuer"):not([disabled])', { timeout: 30000 });
-  await p.click('button:has-text("Continuer")');
+  await passTest(p);
   await r.waitForSelector('.cl-wc:has-text("Léa")');
 
   // Glissé sur le canal 1.

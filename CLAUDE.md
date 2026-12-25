@@ -277,6 +277,11 @@ Refuser) ; couper est immédiat (`off`).
 
 ## Démo, essais
 
+**Page de l'invité** (`web/src/guest`) : le test tient sur un écran. Caméra, micro et connexion se
+valident seuls, le casque par « Oui ». Le test `net` n'est envoyé qu'à « Rejoindre » : c'est ce qui
+rend l'invité prêt (`Tests::done`), donc rien ne le place avant. Pas de choix du casque sur téléphone ;
+pas de volume sur iPhone (le navigateur l'interdit). `tests/e2e/visit.js` : le test, pour tous les essais.
+
 ```sh
 cd web && npm ci && npm run build && cd ..      # l'interface est embarquée dans le binaire (release)
 cargo fmt && cargo clippy --release --all-targets -- -D warnings && cargo test --release

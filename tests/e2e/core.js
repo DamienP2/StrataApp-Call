@@ -3,6 +3,7 @@
 // Lancer : le Core (Call actif dans ses applis), Call en démo, puis
 //   CORE=http://127.0.0.1:8080 APP=http://127.0.0.1:18107 CORE_USER=… CORE_PASS=… node core.js <captures>
 const { chromium } = require('playwright');
+const { passTest } = require('./visit.js');
 const OUT = process.argv[2];
 const CORE = process.env.CORE || 'http://127.0.0.1:8080';
 const APP = process.env.APP || 'http://127.0.0.1:18107';
@@ -63,15 +64,7 @@ const ok = (c, m) => {
   await p.waitForSelector('text=Bonjour Léa');
   await p.screenshot({ path: `${OUT}/core-g1.png` });
   await p.click('text=Commencer');
-  await p.waitForSelector('text=/Vous voyez-vous/');
-  await p.click('button:has-text("Oui")');
-  await p.waitForSelector('button:has-text("Continuer"):not([disabled])', { timeout: 20000 });
-  await p.click('button:has-text("Continuer")');
-  await p.waitForSelector('text=/Entendez-vous la musique/');
-  await p.click('button:has-text("Oui")');
-  await p.waitForSelector('button:has-text("Continuer"):not([disabled])', { timeout: 30000 });
-  console.log('réseau :', await p.locator('.g-big-text').innerText().catch(() => '?'));
-  await p.click('button:has-text("Continuer")');
+  console.log('réseau :', await passTest(p));
   await p.waitForSelector('text=Tournez votre téléphone');
   await p.setViewportSize({ width: 844, height: 390 });
   await p.waitForSelector('img.g-ret', { timeout: 15000 });

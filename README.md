@@ -20,9 +20,11 @@ installer). Plugin du Core (port 8107), ouvert depuis Strata Core.
 - **Invitations** : e-mail (planifié ou tout de suite), lien et QR code ; trois heures (envoi,
   ouverture, fermeture du lien) ; canal voulu (l'invité y va seul à la fin de son test si le canal
   est libre et pas à l'antenne) ; révocation à tout moment ; journal des connexions.
-- **Invité** : Bienvenue → caméra → micro → son → réseau → « Tournez votre téléphone » si besoin →
+- **Invité** : Bienvenue → le test, sur un seul écran (caméra, micro, casque, connexion ; choix des
+  appareils, vumètres, volume, son d'essai) → Rejoindre → « Tournez votre téléphone » si besoin →
   « C'est prêt » → le retour en plein écran, son image en incrustation, « La régie vous parle »,
-  ANTENNE, demande d'accord pour rallumer caméra ou micro. Seul bouton : Quitter.
+  ANTENNE, demande d'accord pour rallumer caméra ou micro. Une barre : micro, caméra, volume du
+  casque, raccrocher.
 - **Off** : entretien journaliste ↔ invité enregistré (mixé ou pistes séparées), lecture, envoi
   vers le stockage du Core.
 - **Newsroom** : chaque invitation est un objet MOS `call:<id>` (état en direct), et une API

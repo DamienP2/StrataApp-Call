@@ -1,11 +1,13 @@
 // La page de l'invité : sans compte, sans rien installer, pour quelqu'un qui n'est pas technicien.
-// Bienvenue → Caméra → Micro → Son → Réseau → (Tournez votre téléphone) → C'est prêt → le retour
-// en plein écran. Un seul bouton ensuite : Quitter. La régie pilote le reste (équipement, caméra et
-// micro avec l'accord de l'invité).
+// Bienvenue → le test, sur un seul écran (caméra, micro, casque, connexion) → Rejoindre → (Tournez
+// votre téléphone) → C'est prêt → le retour en plein écran, avec une barre : micro, caméra, volume
+// du casque, raccrocher. La régie garde la main sur l'équipement.
 import { useEffect, useRef, useState } from 'react';
+import { Headphones, Mic, MicOff, Phone, Play, RefreshCw, Smartphone, Square, Video, VideoOff, Volume2, Wifi } from 'lucide-react';
+import { Card, Pick, Top, Volume, Vu, canVolume, hm, music, peakDb, rate, type Check } from './parts';
 
-type Check = 'ok' | 'warn' | 'fail';
 type Fmt = '16:9' | '9:16';
+type Test = 'cam' | 'mic' | 'spk' | 'net';
 
 interface Welcome {
   name: string;
@@ -18,7 +20,7 @@ interface Welcome {
   phone: boolean;
   demo?: boolean;
   /** Il était déjà là (page rechargée, réseau perdu) : ses tests, ses réglages. */
-  kept?: { tests: Record<Exclude<Step, 'hello' | 'live'>, 'todo' | Check>; eq: Eq; cam: boolean; mic: boolean } | null;
+  kept?: { tests: Record<Test, 'todo' | Check>; eq: Eq; cam: boolean; mic: boolean } | null;
 }
 
 interface View {
@@ -45,7 +47,12 @@ interface Eq {
   ns: boolean;
 }
 
-type Step = 'hello' | 'cam' | 'mic' | 'spk' | 'net' | 'live';
+type Step = 'hello' | 'test' | 'live';
+
+interface Dev {
+  id: string;
+  label: string;
+}
 
 const token = decodeURIComponent(location.pathname.split('/j/')[1] ?? '').split('/')[0];
 
@@ -61,83 +68,41 @@ const tab = (() => {
   }
 })();
 
-/** L'étape où il en était : la première pas encore passée. */
+/** Où il en était : le test, ou en direct s'il avait déjà rejoint (le réseau n'est annoncé qu'à ce moment). */
 function stepOf(kept: Welcome['kept']): Step {
   const t = kept?.tests;
-  if (!t) return 'cam';
-  const passed = (c: string) => c === 'ok' || c === 'warn';
-  return !passed(t.cam) ? 'cam' : !passed(t.mic) ? 'mic' : !passed(t.spk) ? 'spk' : t.net === 'todo' ? 'net' : 'live';
+  const passed = (c?: string) => c === 'ok' || c === 'warn';
+  return t && passed(t.cam) && passed(t.mic) && passed(t.spk) && t.net !== 'todo' ? 'live' : 'test';
 }
 
-function hm(ms: number): string {
-  const d = new Date(ms);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+/** Ses choix d'écoute, gardés sur son appareil. */
+function kept(k: string): string | null {
+  try {
+    return localStorage.getItem(k);
+  } catch {
+    return null;
+  }
+}
+function keep(k: string, v: string) {
+  try {
+    localStorage.setItem(k, v);
+  } catch {
+    /* navigation privée */
+  }
+}
+
+type Sink = HTMLMediaElement & { sinkId?: string; setSinkId?: (id: string) => Promise<void> };
+
+/** Le casque choisi et son volume, sur un lecteur. */
+function listen(el: HTMLMediaElement | null, vol: number, out: string) {
+  if (!el) return;
+  if (canVolume && el.volume !== vol) el.volume = vol;
+  const s = el as Sink;
+  if (s.setSinkId && (s.sinkId ?? '') !== out) void s.setSinkId(out).catch(() => {});
 }
 
 function first(name: string): string {
   return name.trim().split(/\s+/)[0] ?? '';
-}
-
-const OK = (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M20 6 9 17l-5-5" />
-  </svg>
-);
-const SPK = (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-    <path d="M3 11v3a1 1 0 0 0 1 1h3l5 4V6L7 10H4a1 1 0 0 0-1 1ZM16 9a5 5 0 0 1 0 6M19 6a9 9 0 0 1 0 12" />
-  </svg>
-);
-const TALK = (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-    <path d="M3 18v-6a9 9 0 0 1 18 0v6" />
-    <path d="M21 19a2 2 0 0 1-2 2h-1v-6h3ZM3 19a2 2 0 0 0 2 2h1v-6H3Z" />
-  </svg>
-);
-const PHONE = (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-    <rect x="5" y="2" width="14" height="20" rx="2" />
-    <path d="M12 18h.01" />
-  </svg>
-);
-
-/** La musique du test du son : quelques accords doux, en boucle. */
-function music(ctx: AudioContext): () => void {
-  const out = ctx.createGain();
-  out.gain.value = 0.18;
-  out.connect(ctx.destination);
-  const chords = [
-    [261.6, 329.6, 392.0],
-    [220.0, 261.6, 329.6],
-    [174.6, 220.0, 261.6],
-    [196.0, 246.9, 293.7],
-  ];
-  let i = 0;
-  let stop = false;
-  const play = () => {
-    if (stop) return;
-    const t = ctx.currentTime;
-    chords[i % chords.length].forEach((f, k) => {
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.type = k === 0 ? 'triangle' : 'sine';
-      o.frequency.value = f;
-      g.gain.setValueAtTime(0, t + k * 0.12);
-      g.gain.linearRampToValueAtTime(0.5, t + k * 0.12 + 0.05);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 1.1);
-      o.connect(g).connect(out);
-      o.start(t + k * 0.12);
-      o.stop(t + 1.2);
-    });
-    i++;
-  };
-  play();
-  const timer = setInterval(play, 1000);
-  return () => {
-    stop = true;
-    clearInterval(timer);
-    out.disconnect();
-  };
 }
 
 export function Guest() {
@@ -146,13 +111,20 @@ export function Guest() {
   const [step, setStep] = useState<Step>('hello');
   const [view, setView] = useState<View | null>(null);
   const [checks, setChecks] = useState<Record<string, Check>>({});
-  const [level, setLevel] = useState(0);
-  const [heard, setHeard] = useState(false);
-  const [net, setNet] = useState<Check | null>(null);
+  const [unheard, setUnheard] = useState(false);
+  const [net, setNet] = useState<{ q: Check; kbps: number; rtt: number } | null>(null);
+  const [devs, setDevs] = useState<{ cams: Dev[]; mics: Dev[]; outs: Dev[]; cam: string; mic: string; facing: string }>({ cams: [], mics: [], outs: [], cam: '', mic: '', facing: '' });
+  const [vol, setVol] = useState(() => Math.max(0, Math.min(1, Number(kept('call.vol') ?? 0.7) || 0)));
+  const [out, setOut] = useState(() => kept('call.out') ?? '');
+  const [micAn, setMicAn] = useState<AnalyserNode | null>(null);
+  const [tone, setTone] = useState<AnalyserNode | null>(null);
+  /** Le flux de l'invité a changé (autre caméra, autre micro). */
+  const [take, setTake] = useState(0);
   const [linked, setLinked] = useState(false);
   const [portrait, setPortrait] = useState(() => matchMedia('(orientation: portrait)').matches);
   const [ask, setAsk] = useState<string | null>(null);
   const [camOn, setCamOn] = useState(true);
+  const [micOn, setMicOn] = useState(true);
   const [error, setError] = useState('');
   const [hasReturn, setHasReturn] = useState(false);
   const [resuming, setResuming] = useState(false);
@@ -170,6 +142,9 @@ export function Guest() {
   const retVideo = useRef<HTMLVideoElement>(null);
   const eq = useRef<Eq>({ camId: '', micId: '', quality: '1080p', zoom: null, exposure: null, gain: 1, torch: false, aec: true, ns: true });
   const pending = useRef<RTCIceCandidateInit[]>([]);
+  const toneEl = useRef<HTMLAudioElement | null>(null);
+  const toneStop = useRef<(() => void) | null>(null);
+  const applying = useRef<Promise<void>>(Promise.resolve());
 
   const send = (v: unknown) => {
     if (ws.current?.readyState === WebSocket.OPEN) ws.current.send(JSON.stringify(v));
@@ -257,18 +232,19 @@ export function Guest() {
   }
 
   function stopAll() {
+    stopTone();
     local.current?.getTracks().forEach((t) => t.stop());
     pc.current?.close();
     pc.current = null;
   }
 
-  async function media(): Promise<MediaStream> {
+  async function media(facing?: 'user' | 'environment'): Promise<MediaStream> {
     const q = eq.current;
     const big = q.quality === '1080p';
     const s = await navigator.mediaDevices.getUserMedia({
       video: {
-        deviceId: q.camId ? { exact: q.camId } : undefined,
-        facingMode: q.camId ? undefined : 'user',
+        deviceId: q.camId && !facing ? { exact: q.camId } : undefined,
+        facingMode: facing ?? (q.camId ? undefined : 'user'),
         width: { ideal: big ? 1920 : 1280 },
         height: { ideal: big ? 1080 : 720 },
         frameRate: { ideal: 25, max: 30 },
@@ -294,6 +270,18 @@ export function Guest() {
     const devs = await navigator.mediaDevices.enumerateDevices();
     const v = local.current?.getVideoTracks()[0];
     const c = (v?.getCapabilities?.() ?? {}) as Record<string, { min: number; max: number; step: number } | boolean | undefined>;
+    const list = (kind: MediaDeviceKind, name: string) => devs.filter((d) => d.kind === kind && d.deviceId).map((d, i) => ({ id: d.deviceId, label: d.label || `${name} ${i + 1}` }));
+    const cams = list('videoinput', 'Caméra');
+    const mics = list('audioinput', 'Micro').filter((d) => d.id !== 'communications');
+    const set = v?.getSettings();
+    setDevs({
+      cams,
+      mics,
+      outs: list('audiooutput', 'Casque').filter((d) => d.id !== 'communications'),
+      cam: set?.deviceId ?? '',
+      mic: local.current?.getAudioTracks()[0]?.getSettings().deviceId ?? '',
+      facing: set?.facingMode ?? '',
+    });
     const range = (k: string) => {
       const r = c[k] as { min: number; max: number; step: number } | undefined;
       return r && typeof r === 'object' ? [r.min, r.max, r.step || 0.1] : null;
@@ -301,8 +289,8 @@ export function Guest() {
     send({
       t: 'caps',
       caps: {
-        cams: devs.filter((d) => d.kind === 'videoinput').map((d, i) => ({ id: d.deviceId, label: d.label || `Caméra ${i + 1}` })),
-        mics: devs.filter((d) => d.kind === 'audioinput').map((d, i) => ({ id: d.deviceId, label: d.label || `Micro ${i + 1}` })),
+        cams,
+        mics,
         zoom: range('zoom'),
         exposure: range('exposureCompensation'),
         torch: !!c.torch,
@@ -338,10 +326,11 @@ export function Guest() {
       s.getVideoTracks().forEach((t) => (t.enabled = cam));
       [...s.getAudioTracks(), processed].forEach((t) => (t.enabled = mic));
       micOnRef.current = mic;
+      setMicOn(mic);
       setCamOn(cam);
-      const at = stepOf(kept);
+      setTake((n) => n + 1);
       if (kept) setChecks(Object.fromEntries(Object.entries(kept.tests).filter(([, v]) => v !== 'todo')) as Record<string, Check>);
-      setStep(at);
+      setStep(stepOf(kept));
       send({ t: 'rtc' });
       void caps();
       send({ t: 'state', cam, mic, eq: eq.current });
@@ -416,67 +405,83 @@ export function Guest() {
     checksRef.current = checks;
   }, [checks]);
 
-  function check(k: string, v: Check) {
+  function check(k: Test, v: Check) {
+    if (checksRef.current[k] === v) return;
+    checksRef.current = { ...checksRef.current, [k]: v };
     setChecks((c) => ({ ...c, [k]: v }));
     send({ t: 'check', k, v });
   }
 
-  // Le micro : il parle, c'est bon.
+  // Le vumètre du micro, pendant le test et en direct.
   useEffect(() => {
-    if (step !== 'mic' || !local.current || !actx.current) return;
+    if (!local.current || !actx.current) return;
     const an = actx.current.createAnalyser();
     an.fftSize = 1024;
     const src = actx.current.createMediaStreamSource(new MediaStream(local.current.getAudioTracks()));
     src.connect(an);
-    const buf = new Float32Array(an.fftSize);
+    setMicAn(an);
+    return () => src.disconnect();
+  }, [take]);
+
+  // Le micro : il parle, c'est bon. (Pas pendant le son d'essai, que le micro peut entendre.)
+  useEffect(() => {
+    if (step !== 'test' || !micAn || tone) return;
+    const buf = new Float32Array(micAn.fftSize);
     let spoken = 0;
     const timer = setInterval(() => {
-      an.getFloatTimeDomainData(buf);
-      let p = 0;
-      for (const x of buf) p = Math.max(p, Math.abs(x));
-      const db = 20 * Math.log10(p + 1e-6);
-      setLevel(Math.max(0, Math.min(1, (db + 60) / 60)));
-      if (db > -35) spoken++;
+      if (peakDb(micAn, buf) > -35) spoken++;
       if (spoken === 6) check('mic', 'ok');
     }, 100);
-    return () => {
-      clearInterval(timer);
-      src.disconnect();
-    };
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, micAn, tone]);
+
+  // La caméra : son image arrive, c'est bon.
+  useEffect(() => {
+    if (step !== 'test') return;
+    const t0 = Date.now();
+    const timer = setInterval(() => {
+      const t = local.current?.getVideoTracks()[0];
+      if (t?.readyState === 'live' && !t.muted && selfVideo.current?.videoWidth) check('cam', 'ok');
+      else if (Date.now() - t0 > 6000) check('cam', 'fail');
+    }, 300);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, take]);
+
+  // Un casque branché ou retiré : la liste suit.
+  useEffect(() => {
+    if (step === 'hello') return;
+    const f = () => void caps();
+    navigator.mediaDevices.addEventListener('devicechange', f);
+    return () => navigator.mediaDevices.removeEventListener('devicechange', f);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step]);
 
-  // Le son : la musique joue pendant la question.
+  // Le réseau : mesuré sur le lien lui-même, tant que le test est ouvert.
   useEffect(() => {
-    if (step !== 'spk' || !actx.current) return;
-    void actx.current.resume();
-    return music(actx.current);
-  }, [step]);
-
-  // Le réseau : mesuré sur le lien lui-même.
-  useEffect(() => {
-    if (step !== 'net') return;
+    if (step !== 'test') return;
     let gone = false;
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const measure = async () => {
-      const t0 = Date.now();
-      while (!gone && pc.current?.connectionState !== 'connected') {
-        if (Date.now() - t0 > 20000) {
-          setNet('fail');
-          check('net', 'fail');
-          return;
+      let t0 = Date.now();
+      while (!gone) {
+        if (pc.current?.connectionState !== 'connected') {
+          if (Date.now() - t0 > 20000) setNet({ q: 'fail', kbps: 0, rtt: 0 });
+          await wait(300);
+          continue;
         }
-        await new Promise((r) => setTimeout(r, 300));
+        t0 = Date.now();
+        const s1 = await stats();
+        await wait(4000);
+        const s2 = await stats();
+        if (gone || !s1 || !s2 || s2.bytes < s1.bytes) continue;
+        // Le débit monte doucement au départ : l'estimation du lien (quand le navigateur la donne)
+        // compte autant que ce qui est déjà parti.
+        const kbps = Math.max(((s2.bytes - s1.bytes) * 8) / (s2.at - s1.at), s2.bwe);
+        const q: Check = s2.loss > 10 || s2.rtt > 600 || kbps < 250 ? 'fail' : s2.loss > 2 || s2.rtt > 250 || kbps < 800 ? 'warn' : 'ok';
+        setNet({ q, kbps, rtt: s2.rtt });
       }
-      const s1 = await stats();
-      await new Promise((r) => setTimeout(r, 4000));
-      const s2 = await stats();
-      if (gone || !s1 || !s2) return;
-      // Le débit monte doucement au départ : l'estimation du lien (quand le navigateur la donne)
-      // compte autant que ce qui est déjà parti.
-      const kbps = Math.max(((s2.bytes - s1.bytes) * 8) / (s2.at - s1.at), s2.bwe);
-      const q: Check = s2.loss > 10 || s2.rtt > 600 || kbps < 250 ? 'fail' : s2.loss > 2 || s2.rtt > 250 || kbps < 800 ? 'warn' : 'ok';
-      setNet(q);
-      check('net', q === 'fail' ? 'warn' : q);
     };
     void measure();
     return () => {
@@ -484,6 +489,44 @@ export function Guest() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step]);
+
+  /** Le son d'essai, dans le casque choisi, à son volume. */
+  function playTone() {
+    const c = actx.current;
+    if (!c) return;
+    void c.resume();
+    const an = c.createAnalyser();
+    an.fftSize = 1024;
+    const dst = c.createMediaStreamDestination();
+    an.connect(dst);
+    const el = new Audio();
+    el.srcObject = dst.stream;
+    listen(el, vol, out);
+    void el.play().catch(() => {});
+    toneEl.current = el;
+    toneStop.current = music(c, an);
+    setTone(an);
+  }
+
+  function stopTone() {
+    toneStop.current?.();
+    toneStop.current = null;
+    toneEl.current?.pause();
+    toneEl.current = null;
+    setTone(null);
+  }
+
+  useEffect(() => {
+    listen(toneEl.current, vol, out);
+    listen(retVideo.current, vol, out);
+  }, [vol, out, step]);
+
+  function join() {
+    stopTone();
+    // Annoncé en dernier : la régie ne le prend qu'une fois qu'il a rejoint.
+    check('net', net?.q === 'ok' ? 'ok' : 'warn');
+    setStep('live');
+  }
 
   async function stats(): Promise<{ bytes: number; at: number; rtt: number; loss: number; w: number; h: number; bwe: number } | null> {
     const p = pc.current;
@@ -568,7 +611,10 @@ export function Guest() {
     const tracks = k === 'cam' ? local.current?.getVideoTracks() : [...(local.current?.getAudioTracks() ?? []), ...(sentAudio.current ? [sentAudio.current] : [])];
     tracks?.forEach((t) => (t.enabled = on));
     if (k === 'cam') setCamOn(on);
-    else micOnRef.current = on;
+    else {
+      micOnRef.current = on;
+      setMicOn(on);
+    }
     send({ t: 'state', [k]: on });
   }
 
@@ -580,46 +626,91 @@ export function Guest() {
     send({ t: 'consent', k, ok });
   }
 
-  async function applyEq(n: Eq) {
+  /** Un changement à la fois : la régie et l'invité peuvent choisir en même temps. */
+  function applyEq(n: Eq, facing?: 'user' | 'environment'): Promise<void> {
+    applying.current = applying.current.then(() => doApply(n, facing)).catch(() => {});
+    return applying.current;
+  }
+
+  async function doApply(n: Eq, facing?: 'user' | 'environment') {
     const old = eq.current;
     eq.current = n;
     const s = local.current;
     if (!s) return;
-    try {
-      const reacquire = n.camId !== old.camId || n.micId !== old.micId || n.quality !== old.quality || n.aec !== old.aec || n.ns !== old.ns;
-      if (reacquire) {
-        const camWas = s.getVideoTracks()[0]?.enabled ?? true;
-        const micWas = s.getAudioTracks()[0]?.enabled ?? true;
-        s.getTracks().forEach((t) => t.stop());
-        const fresh = await media();
-        fresh.getVideoTracks().forEach((t) => (t.enabled = camWas));
-        fresh.getAudioTracks().forEach((t) => (t.enabled = micWas));
-        local.current = fresh;
-        sentAudio.current = processedAudio(fresh);
-        sentAudio.current.enabled = micWas;
-        for (const sd of pc.current?.getSenders() ?? []) {
-          const kind = sd.track?.kind;
-          if (kind === 'video') await sd.replaceTrack(fresh.getVideoTracks()[0]);
-          if (kind === 'audio') await sd.replaceTrack(sentAudio.current);
-        }
-        if (selfVideo.current) selfVideo.current.srcObject = fresh;
-        if (pipVideo.current) pipVideo.current.srcObject = fresh;
+    if (facing || n.camId !== old.camId || n.micId !== old.micId || n.quality !== old.quality || n.aec !== old.aec || n.ns !== old.ns) {
+      s.getTracks().forEach((t) => t.stop());
+      const fresh = await media(facing)
+        .catch(() => {
+          // L'appareil refuse : celui d'avant.
+          eq.current = old;
+          return media();
+        })
+        .catch(() => {
+          eq.current = { ...old, camId: '', micId: '' };
+          return media();
+        })
+        .catch(() => null);
+      if (!fresh) {
+        check('cam', 'fail');
+        return;
       }
-      if (gainNode.current) gainNode.current.gain.value = n.gain;
-      const v = local.current?.getVideoTracks()[0];
-      const adv: Record<string, unknown> = {};
-      if (n.zoom !== null) adv.zoom = n.zoom;
-      if (n.exposure !== null) {
-        adv.exposureMode = 'continuous';
-        adv.exposureCompensation = n.exposure;
+      if (facing) eq.current = { ...eq.current, camId: fresh.getVideoTracks()[0]?.getSettings().deviceId ?? '' };
+      fresh.getVideoTracks().forEach((t) => (t.enabled = camOnRef.current));
+      fresh.getAudioTracks().forEach((t) => (t.enabled = micOnRef.current));
+      local.current = fresh;
+      const processed = processedAudio(fresh);
+      processed.enabled = micOnRef.current;
+      sentAudio.current = actx.current?.state === 'running' ? processed : fresh.getAudioTracks()[0];
+      if (sentAudio.current !== processed) onTouch(() => void swapAudio(processed));
+      for (const sd of pc.current?.getSenders() ?? []) {
+        const kind = sd.track?.kind;
+        if (kind === 'video') await sd.replaceTrack(fresh.getVideoTracks()[0]);
+        if (kind === 'audio') await sd.replaceTrack(sentAudio.current);
       }
-      adv.torch = n.torch;
-      await v?.applyConstraints({ advanced: [adv as MediaTrackConstraintSet] }).catch(() => {});
-      void caps();
-      send({ t: 'state', eq: n });
-    } catch {
-      /* l'appareil refuse : rien de plus */
+      if (selfVideo.current) selfVideo.current.srcObject = fresh;
+      if (pipVideo.current) pipVideo.current.srcObject = fresh;
+      setTake((k) => k + 1);
     }
+    const e = eq.current;
+    if (gainNode.current) gainNode.current.gain.value = e.gain;
+    const v = local.current?.getVideoTracks()[0];
+    const adv: Record<string, unknown> = {};
+    if (e.zoom !== null) adv.zoom = e.zoom;
+    if (e.exposure !== null) {
+      adv.exposureMode = 'continuous';
+      adv.exposureCompensation = e.exposure;
+    }
+    adv.torch = e.torch;
+    await v?.applyConstraints({ advanced: [adv as MediaTrackConstraintSet] }).catch(() => {});
+    void caps();
+    send({ t: 'state', eq: e });
+  }
+
+  /** L'invité prend une autre caméra : les réglages de l'ancienne ne valent plus. */
+  const pickCam = (camId: string, facing?: 'user' | 'environment') => void applyEq({ ...eq.current, camId, zoom: null, exposure: null, torch: false }, facing);
+
+  /** L'autre côté du téléphone ; s'il ne dit pas lequel est lequel, la caméra suivante. */
+  function flip() {
+    if (devs.facing) pickCam('', devs.facing === 'environment' ? 'user' : 'environment');
+    else pickCam(devs.cams[(devs.cams.findIndex((d) => d.id === devs.cam) + 1) % devs.cams.length].id);
+  }
+
+  function pickMic(micId: string) {
+    // Un autre micro : à lui de se faire entendre.
+    const { mic: _, ...rest } = checksRef.current;
+    checksRef.current = rest;
+    setChecks(rest);
+    void applyEq({ ...eq.current, micId });
+  }
+
+  function pickOut(id: string) {
+    keep('call.out', id);
+    setOut(id);
+  }
+
+  function changeVol(v: number) {
+    keep('call.vol', String(v));
+    setVol(v);
   }
 
   // ---------- Affichage ----------
@@ -627,8 +718,8 @@ export function Guest() {
   if (!w) return <div className="g-blank" />;
   if (resuming && step === 'hello')
     return (
-      <div className="g-screen">
-        <div className="g-col g-center-all">
+      <div className="g-page">
+        <div className="g-hello">
           <div className="g-spin" />
         </div>
       </div>
@@ -636,182 +727,168 @@ export function Guest() {
 
   const fmt = view?.fmt ?? w.fmt;
   const wrongWay = w.phone && (fmt === '16:9' ? portrait : !portrait);
-  const steps: Step[] = ['cam', 'mic', 'spk', 'net'];
-  const prog = (k: number) => (
-    <div className="g-prog">
-      {steps.map((s, i) => (
-        <i key={s} className={i <= k ? 'on' : ''} />
-      ))}
-    </div>
-  );
+  const mirror = devs.facing === 'environment' ? '' : 'g-mirror';
 
   if (step === 'hello') {
     return (
-      <div className="g-screen">
-        <div className="g-col g-between">
-          <div className="g-col">
-            <img src="./favicon.svg" width={52} height={52} alt="" />
-            <h1>Bonjour {first(w.name)}</h1>
-            <p>
-              {w.show ? (
-                <>
-                  <b>{w.show}</b>
-                  {w.air ? ` · ${hm(w.air)}` : ''}
-                </>
-              ) : null}
-            </p>
-            <p className="g-muted">Caméra, micro, son : une minute.</p>
-          </div>
-          <div className="g-col">
-            {error && <p className="g-err">{error}</p>}
-            <p className="g-muted g-small">Avec des écouteurs, c'est mieux.</p>
-            <button className="g-big primary" onClick={() => void start()}>
-              {w.kept ? 'Reprendre' : 'Commencer'}
-            </button>
-          </div>
+      <div className="g-page">
+        <Top show={w.show} air={w.air} name={w.name} />
+        <div className="g-hello">
+          <h1>Bonjour {first(w.name)}</h1>
+          <p className="g-muted">Caméra, micro, casque : une minute.</p>
+          {error && <p className="g-err">{error}</p>}
+          <button className="g-big primary" onClick={() => void start()}>
+            {w.kept ? 'Reprendre' : 'Commencer'}
+          </button>
         </div>
+        {asking()}
       </div>
     );
   }
 
-  const live = step === 'live';
-  return (
-    <div className={`g-screen ${live ? 'g-live' : ''}`}>
-      {step === 'cam' && (
-        <div className="g-col g-fill">
-          {prog(0)}
-          <h2>Vous voyez-vous&nbsp;?</h2>
-          <div className="g-preview">
-            <video ref={selfVideo} autoPlay playsInline muted className="g-mirror" />
-          </div>
-          <div className="g-two">
-            <button className="g-big ghost" onClick={() => check('cam', 'fail')}>
-              Non
-            </button>
-            <button
-              className="g-big primary"
-              onClick={() => {
-                check('cam', 'ok');
-                setStep('mic');
-              }}
-            >
-              Oui
-            </button>
-          </div>
-          {checks.cam === 'fail' && <p className="g-err">Vérifiez que rien ne cache la caméra.</p>}
-        </div>
-      )}
-      {step === 'mic' && (
-        <div className="g-col g-fill">
-          {prog(1)}
-          <h2>Dites quelques mots</h2>
-          <div className="g-center">
-            <div className={`g-okc ${checks.mic === 'ok' ? '' : 'dim'}`}>{OK}</div>
-            <div className="g-meter">
-              <i style={{ width: `${level * 100}%` }} />
-            </div>
-          </div>
-          <button className="g-big primary" disabled={checks.mic !== 'ok'} onClick={() => setStep('spk')}>
-            Continuer
-          </button>
-        </div>
-      )}
-      {step === 'spk' && (
-        <div className="g-col g-fill">
-          {prog(2)}
-          <h2>Entendez-vous la musique&nbsp;?</h2>
-          <div className="g-center">
-            <div className="g-okc accent">{SPK}</div>
-            {heard && <p className="g-err">Montez le son.</p>}
-          </div>
-          <div className="g-two">
-            <button className="g-big ghost" onClick={() => setHeard(true)}>
-              Non
-            </button>
-            <button
-              className="g-big primary"
-              onClick={() => {
-                check('spk', 'ok');
-                setStep('net');
-              }}
-            >
-              Oui
-            </button>
-          </div>
-        </div>
-      )}
-      {step === 'net' && (
-        <div className="g-col g-fill">
-          {prog(3)}
-          <h2>Connexion</h2>
-          <div className="g-center">
-            {net === null ? (
-              <div className="g-spin" />
-            ) : (
-              <>
-                <div className={`g-okc ${net === 'ok' ? '' : net === 'warn' ? 'warn' : 'bad'}`}>{net === 'fail' ? '!' : OK}</div>
-                <p className="g-big-text">{net === 'ok' ? 'Très bonne' : net === 'warn' ? 'Correcte' : 'Faible'}</p>
-              </>
+  if (step === 'test') {
+    const spk = checks.spk ?? null;
+    return (
+      <div className="g-page">
+        <Top show={w.show} air={w.air} name={w.name} />
+        <main className="g-test">
+          <div className="g-view">
+            <video ref={selfVideo} autoPlay playsInline muted className={mirror} />
+            {w.phone && devs.cams.length > 1 && (
+              <button className="g-flip" aria-label="Changer de caméra" onClick={flip}>
+                <RefreshCw />
+              </button>
             )}
           </div>
-          <button className="g-big primary" disabled={net === null} onClick={() => setStep('live')}>
-            Continuer
-          </button>
+          <aside>
+            <div className="g-cards">
+              <Card icon={Video} title="Caméra" state={checks.cam ?? null}>
+                <Pick label="Caméra" value={devs.cam} list={devs.cams} onPick={(id) => pickCam(id)} />
+              </Card>
+              <Card icon={Mic} title="Micro" state={checks.mic ?? null} hint={checks.mic ? undefined : 'Parlez'}>
+                <Pick label="Micro" value={devs.mic} list={devs.mics} onPick={pickMic} />
+                <Vu an={micAn} />
+              </Card>
+              <Card icon={Headphones} title="Casque" state={spk}>
+                {!w.phone && 'setSinkId' in HTMLMediaElement.prototype && <Pick label="Casque" value={out || 'default'} list={devs.outs} onPick={pickOut} />}
+                <div className="g-row">
+                  <button className="g-ic g-play" aria-label={tone ? 'Arrêter' : 'Écouter'} onClick={() => (tone ? stopTone() : playTone())}>
+                    {tone ? <Square /> : <Play />}
+                  </button>
+                  {canVolume ? <Volume value={vol} onChange={changeVol} /> : <Vu an={tone} />}
+                </div>
+                {canVolume && <Vu an={tone} gain={vol} />}
+                {tone && spk !== 'ok' && (
+                  <div className="g-ask">
+                    <span>{unheard ? 'Montez le son' : 'Entendu ?'}</span>
+                    <span className="g-sp" />
+                    <button onClick={() => setUnheard(true)}>Non</button>
+                    <button
+                      className="primary"
+                      onClick={() => {
+                        check('spk', 'ok');
+                        stopTone();
+                      }}
+                    >
+                      Oui
+                    </button>
+                  </div>
+                )}
+              </Card>
+              <Card icon={Wifi} title="Connexion" state={net ? net.q : 'busy'}>
+                {net && (
+                  <div className="g-net">
+                    <span className="g-netq">{net.q === 'ok' ? 'Très bonne' : net.q === 'warn' ? 'Correcte' : 'Faible'}</span>
+                    <span className="g-sp" />
+                    {net.kbps > 0 && <span className="g-muted">{rate(net.kbps, net.rtt)}</span>}
+                  </div>
+                )}
+              </Card>
+            </div>
+            <button className="g-big primary" disabled={checks.cam !== 'ok' || checks.mic !== 'ok' || spk !== 'ok' || !net} onClick={join}>
+              Rejoindre
+            </button>
+          </aside>
+        </main>
+        {asking()}
+      </div>
+    );
+  }
+
+  const waiting = !view || view.place === 'wait' || (view.place === 'off' && !view.joined);
+  return (
+    <div className="g-stage">
+      <video ref={retVideo} autoPlay playsInline className={`g-ret ${hasReturn && (view?.ret ?? false) ? '' : 'none'}`} />
+      {!(hasReturn && view?.ret) && view?.place !== 'wait' && (w.demo && view?.place === 'ch' ? <img className="g-ret" src="./demo.svg" alt="" /> : <div className="g-ret-empty" />)}
+      <div className={`g-pip ${view?.place === 'wait' ? 'big' : ''}`}>
+        <video ref={pipVideo} autoPlay playsInline muted className={mirror} />
+        {!camOn && <div className="g-camoff" />}
+      </div>
+      {waiting && (
+        <div className="g-ready">
+          <div className="g-ready-t">C'est prêt</div>
+          <div>{w.kind === 'off' ? 'Le journaliste arrive.' : 'La régie va vous prendre.'}</div>
         </div>
       )}
-      {live && (
-        <div className="g-stage">
-          <video ref={retVideo} autoPlay playsInline className={`g-ret ${hasReturn && (view?.ret ?? false) ? '' : 'none'}`} />
-          {!(hasReturn && view?.ret) && view?.place !== 'wait' && (w.demo && view?.place === 'ch' ? <img className="g-ret" src="./demo.svg" alt="" /> : <div className="g-ret-empty" />)}
-          {view?.tally === 'pgm' && <div className="g-onair">● ANTENNE</div>}
-          {view?.talk && (
-            <div className="g-bubble">
-              {TALK}La régie vous parle
-            </div>
-          )}
-          {view?.rec && <span className="g-rec">● REC</span>}
-          <div className={`g-pip ${view?.place === 'wait' ? 'big' : ''}`}>
-            <video ref={pipVideo} autoPlay playsInline muted className="g-mirror" />
-            {!camOn && <div className="g-camoff" />}
-          </div>
-          {view?.place === 'wait' || (view?.place === 'off' && !view.joined) || !view ? (
-            <div className="g-ready">
-              <div>
-                <div className="g-ready-t">C'est prêt</div>
-                <div className="g-muted">{w.kind === 'off' ? 'Le journaliste arrive.' : 'La régie va vous prendre.'}</div>
-              </div>
-              <span className="g-sp" />
-              <button className="g-leave" onClick={() => leave()}>
-                Quitter
-              </button>
-            </div>
-          ) : (
-            <button className="g-leave g-leave-top" onClick={() => leave()}>
-              Quitter
-            </button>
-          )}
-          {needTap && view?.ret && (
-            <button
-              className="g-sound"
-              onClick={() => {
-                const v = retVideo.current;
-                if (v) v.muted = false;
-                void v?.play().then(() => setNeedTap(false));
-              }}
-            >
-              {SPK}Activer le son
-            </button>
-          )}
-          {!linked && <div className="g-link-lost" />}
+      <div className="g-flags">
+        {view?.tally === 'pgm' && <span className="g-onair">ANTENNE</span>}
+        {view?.rec && <span className="g-onair">REC</span>}
+      </div>
+      {view?.talk && (
+        <div className="g-bubble">
+          <Headphones />
+          La régie vous parle
         </div>
       )}
-      {live && wrongWay && (
+      {needTap && view?.ret && (
+        <button
+          className="g-sound"
+          onClick={() => {
+            const v = retVideo.current;
+            if (v) v.muted = false;
+            void v?.play().then(() => setNeedTap(false));
+          }}
+        >
+          <Volume2 />
+          Activer le son
+        </button>
+      )}
+      <div className="g-bar">
+        <button className={`g-c ${micOn ? '' : 'cut'}`} aria-label="Micro" aria-pressed={micOn} onClick={() => setDevice('mic', !micOn)}>
+          {micOn ? <Mic /> : <MicOff />}
+        </button>
+        <Vu an={micOn ? micAn : null} />
+        <button className={`g-c ${camOn ? '' : 'cut'}`} aria-label="Caméra" aria-pressed={camOn} onClick={() => setDevice('cam', !camOn)}>
+          {camOn ? <Video /> : <VideoOff />}
+        </button>
+        <i className="g-sep" />
+        {canVolume && (
+          <>
+            <Headphones className="g-hp" />
+            <Volume value={vol} onChange={changeVol} />
+            <i className="g-sep" />
+          </>
+        )}
+        <button className="g-c end" aria-label="Raccrocher" onClick={leave}>
+          <Phone />
+        </button>
+      </div>
+      {!linked && <div className="g-link-lost" />}
+      {wrongWay && (
         <div className="g-rot">
-          <div className={`g-rot-icon ${fmt === '9:16' ? 'back' : ''}`}>{PHONE}</div>
+          <div className={`g-rot-icon ${fmt === '9:16' ? 'back' : ''}`}>
+            <Smartphone />
+          </div>
           <h2>Tournez votre téléphone</h2>
         </div>
       )}
-      {ask && (
+      {asking()}
+    </div>
+  );
+
+  function asking() {
+    return (
+      ask && (
         <div className="g-auth">
           <div>
             <div className="g-auth-t">{ask === 'cam' ? 'La régie veut allumer votre caméra' : 'La régie veut allumer votre micro'}</div>
@@ -825,9 +902,9 @@ export function Guest() {
             </div>
           </div>
         </div>
-      )}
-    </div>
-  );
+      )
+    );
+  }
 
   function leave() {
     send({ t: 'bye' });
@@ -852,8 +929,8 @@ function Ended({ why, opens }: { why: string; opens?: number }) {
                 ? ['Lien invalide', '']
                 : ['Merci', 'À bientôt'];
   return (
-    <div className="g-screen">
-      <div className="g-col g-center-all">
+    <div className="g-page">
+      <div className="g-hello">
         <img src="./favicon.svg" width={52} height={52} alt="" />
         <h1>{t}</h1>
         {sub && <p className="g-muted">{sub}</p>}

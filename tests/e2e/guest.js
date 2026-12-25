@@ -1,5 +1,6 @@
 // Essai Playwright (Chromium) en démo : tests/e2e/demo.sh lancé à côté ; node <ce fichier> <dossier des captures>.
 const { chromium } = require('playwright');
+const { passTest } = require('./visit.js');
 const OUT = process.argv[2];
 const R = 'http://127.0.0.1:8107';
 const api = async (m, p, b) => {
@@ -29,25 +30,8 @@ const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/6
   await p.waitForSelector('text=Bonjour Léa');
   await p.screenshot({ path: `${OUT}/g-1-bienvenue.png` });
   await p.click('text=Commencer');
-  await p.waitForSelector('text=/Vous voyez-vous/');
-  await p.waitForTimeout(1200);
-  await p.screenshot({ path: `${OUT}/g-2-camera.png` });
-  await p.click('button:has-text("Oui")');
-  await p.waitForSelector('text=Dites quelques mots');
-  await p.waitForTimeout(1500);
-  await p.screenshot({ path: `${OUT}/g-3-micro.png` });
-  // La fausse source sonore de Chromium émet un bip : le micro se valide seul.
-  await p.waitForSelector('button:has-text("Continuer"):not([disabled])', { timeout: 20000 });
-  await p.click('button:has-text("Continuer")');
-  await p.waitForSelector('text=/Entendez-vous la musique/');
-  await p.screenshot({ path: `${OUT}/g-4-son.png` });
-  await p.click('button:has-text("Oui")');
-  await p.waitForSelector('text=Connexion');
-  await p.waitForSelector('button:has-text("Continuer"):not([disabled])', { timeout: 30000 });
-  await p.screenshot({ path: `${OUT}/g-5-reseau.png` });
-  const net = await p.locator('.g-big-text').innerText().catch(() => '?');
+  const net = await passTest(p, (n) => p.screenshot({ path: `${OUT}/g-2-test-${n}.png` }));
   console.log('réseau :', net);
-  await p.click('button:has-text("Continuer")');
   await p.waitForSelector('text=Tournez votre téléphone');
   await p.screenshot({ path: `${OUT}/g-6-tournez.png` });
   await p.setViewportSize({ width: 844, height: 390 });
@@ -86,7 +70,7 @@ const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/6
   watch(d, 'desk');
   await d.goto(tom.link);
   await d.waitForSelector('h1');
-  console.log('lien pas encore ouvert :', (await d.locator('.g-screen').innerText()).replace(/\n+/g, ' · '));
+  console.log('lien pas encore ouvert :', (await d.locator('.g-page').innerText()).replace(/\n+/g, ' · '));
   await d.screenshot({ path: `${OUT}/g-tot.png` });
   await d.goto(oldLink);
   await d.waitForSelector('h1');
@@ -97,7 +81,7 @@ const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/6
   console.log('lien inconnu :', await d.locator('h1').innerText());
   // Quitter
   await p.setViewportSize({ width: 844, height: 390 });
-  await p.click('text=Quitter');
+  await p.click('[aria-label=Raccrocher]');
   await p.waitForSelector('text=Merci');
   console.log('quitter :', await p.locator('h1').innerText());
   // Le journal

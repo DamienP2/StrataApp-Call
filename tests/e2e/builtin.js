@@ -1,5 +1,6 @@
 // Essai Playwright (Chromium) en démo : tests/e2e/demo.sh lancé à côté ; node <ce fichier> <dossier des captures>.
 const { chromium } = require('playwright');
+const { passTest } = require('./visit.js');
 const OUT = process.argv[2];
 const R = 'http://127.0.0.1:8107';
 const api = async (m, p, b) => {
@@ -17,12 +18,7 @@ const api = async (m, p, b) => {
   p.on('console', (m) => m.type() === 'error' && errs.push('guest: ' + m.text()));
   await p.goto(lea.link);
   await p.click('text=Commencer');
-  await p.click('button:has-text("Oui")');
-  await p.waitForSelector('button:has-text("Continuer"):not([disabled])', { timeout: 20000 });
-  await p.click('button:has-text("Continuer")');
-  await p.click('button:has-text("Oui")');
-  await p.waitForSelector('button:has-text("Continuer"):not([disabled])', { timeout: 30000 });
-  await p.click('button:has-text("Continuer")');
+  await passTest(p);
   await p.waitForSelector("text=C'est prêt");
   const st = await api('GET', '/api/state');
   const g = st.waiting.find((x) => x.name === 'Léa Garnier');
