@@ -10,7 +10,10 @@ use std::{
 };
 use tokio::sync::{mpsc, watch};
 
-use crate::model::{Board, Channel, Invite, CHANNELS};
+use crate::{
+    model::{Board, Channel, Invite, CHANNELS},
+    rtc::Event,
+};
 
 /// Un enregistrement Off.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -40,10 +43,31 @@ pub enum Out {
 /// Le lien de signalisation d'un invité.
 pub struct Link {
     pub session: u64,
+    /// L'onglet de l'invité (tiré au hasard par sa page, gardé quand elle est rechargée).
+    pub tab: String,
     pub tx: mpsc::UnboundedSender<Out>,
     /// Le dernier état envoyé (pour n'envoyer que ce qui change).
     pub last: String,
 }
+
+/// Ce que dit le lien WebRTC d'un invité : reste d'une page à l'autre, quand il la recharge.
+pub struct Events {
+    pub tx: mpsc::UnboundedSender<Event>,
+    pub rx: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Event>>>,
+}
+
+impl Events {
+    fn new() -> Events {
+        let (tx, rx) = mpsc::unbounded_channel();
+        Events {
+            tx,
+            rx: Arc::new(tokio::sync::Mutex::new(rx)),
+        }
+    }
+}
+
+pub type EventTx = mpsc::UnboundedSender<Event>;
+pub type EventRx = Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Event>>>;
 
 /// Une régie ouverte (son intercom en mode Intégré).
 pub struct Op {
@@ -120,6 +144,7 @@ pub struct Hub {
     pub recordings: Mutex<Vec<Recording>>,
     rev: watch::Sender<u64>,
     pub links: Mutex<HashMap<String, Link>>,
+    events: Mutex<HashMap<String, Events>>,
     ops: Mutex<Vec<Arc<Op>>>,
     audio: Mutex<([f32; CHANNELS], [bool; CHANNELS])>,
     /// Les vignettes envoyées par les invités (JPEG), pendant leurs tests et en attente.
@@ -158,6 +183,7 @@ impl Hub {
             recordings: Mutex::new(recordings),
             rev: watch::channel(0).0,
             links: Mutex::new(HashMap::new()),
+            events: Mutex::new(HashMap::new()),
             ops: Mutex::new(Vec::new()),
             audio: Mutex::new(([-100.0; CHANNELS], [false; CHANNELS])),
             snaps: Mutex::new(HashMap::new()),
@@ -222,6 +248,22 @@ impl Hub {
             Some(l) => l.tx.send(Out::Text(v.to_string())).is_ok(),
             None => false,
         }
+    }
+
+    /// Les évènements du lien WebRTC d'un invité.
+    pub fn events_of(&self, id: &str) -> (EventTx, EventRx) {
+        let mut g = self.events.lock().unwrap();
+        let e = g.entry(id.to_string()).or_insert_with(Events::new);
+        (e.tx.clone(), e.rx.clone())
+    }
+
+    pub fn forget_events(&self, id: &str) {
+        self.events.lock().unwrap().remove(id);
+    }
+
+    /// Sa page est-elle ouverte ?
+    pub fn is_open(&self, id: &str) -> bool {
+        self.links.lock().unwrap().contains_key(id)
     }
 
     /// Ferme le lien d'un invité.

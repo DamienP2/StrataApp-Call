@@ -264,6 +264,23 @@ pub fn same(a: &str, b: &str) -> bool {
             == 0
 }
 
+/// L'invité peut-il entrer (ou revenir : `here`, il est déjà là) ? L'heure de fermeture empêche
+/// d'entrer, pas de rester ni de revenir après un rechargement de la page.
+pub fn admit<'a>(
+    invites: &'a [Invite],
+    t: &str,
+    now: u64,
+    here: impl Fn(&str) -> bool,
+) -> Result<&'a Invite, &'static str> {
+    match find_token(invites, t, now) {
+        Err("expired") => invites
+            .iter()
+            .find(|i| same(&i.token, t) && here(&i.id))
+            .ok_or("expired"),
+        r => r,
+    }
+}
+
 /// L'invitation d'un jeton, si elle vaut encore.
 pub fn find_token<'a>(
     invites: &'a [Invite],
@@ -392,6 +409,11 @@ pub struct Guest {
     pub fmt: Fmt,
     /// Le lien WebRTC est établi.
     pub linked: bool,
+    /// Sa page ne répond plus depuis cet instant (rechargée, réseau perdu) ; sa place l'attend.
+    pub away: Option<u64>,
+    /// Quand il est revenu.
+    #[serde(skip)]
+    pub back: u64,
 }
 
 /// Un canal.
@@ -467,6 +489,26 @@ impl Board {
             self.waiting.push(id.clone());
         }
         self.guests.insert(id, g);
+    }
+
+    /// Sa page ne répond plus : il garde sa place, son canal et ses tests.
+    pub fn leave_open(&mut self, id: &str, now: u64) {
+        if let Some(g) = self.guests.get_mut(id) {
+            g.away = Some(now);
+            g.linked = false;
+        }
+    }
+
+    /// Il revient sur la même invitation : tout est comme il l'a laissé. Faux : il n'était pas là.
+    pub fn come_back(&mut self, id: &str, device: &str, phone: bool, now: u64) -> bool {
+        let Some(g) = self.guests.get_mut(id) else {
+            return false;
+        };
+        g.away = None;
+        g.back = now;
+        g.device = device.to_string();
+        g.phone = phone;
+        true
     }
 
     /// Un invité part : son canal se libère.
@@ -634,6 +676,48 @@ mod tests {
         assert!(b.channels[1].guest.is_none());
         assert!(b.place("zz", 1).is_err());
         assert!(b.place("a", 5).is_err());
+    }
+
+    #[test]
+    fn a_reload_keeps_the_place_the_tests_and_the_channel() {
+        let mut b = Board::default();
+        b.join(Guest {
+            tests: passed(),
+            ready: true,
+            linked: true,
+            ..guest("a")
+        });
+        b.place("a", 2).unwrap();
+        b.leave_open("a", 7);
+        assert_eq!(b.channel_of("a"), Some(2));
+        let g = &b.guests["a"];
+        assert!(g.away == Some(7) && !g.linked && g.ready);
+        assert!(b.come_back("a", "Mac", false, 9));
+        let g = &b.guests["a"];
+        assert!(g.away.is_none() && g.ready && g.device == "Mac");
+        assert_eq!(b.channel_of("a"), Some(2));
+        // Raccroché pendant son absence : il recommence.
+        b.leave_open("a", 8);
+        b.hang(2);
+        assert!(!b.come_back("a", "Mac", false, 9));
+    }
+
+    #[test]
+    fn the_closing_time_does_not_stop_a_guest_from_coming_back() {
+        let token = "t".repeat(43);
+        let l = [Invite {
+            id: "i".into(),
+            token: token.clone(),
+            opens: 10,
+            closes: 20,
+            ..Invite::default()
+        }];
+        assert_eq!(admit(&l, &token, 25, |_| false).err(), Some("expired"));
+        assert_eq!(admit(&l, &token, 25, |i| i == "i").unwrap().id, "i");
+        assert_eq!(admit(&l, &token, 5, |_| true).err(), Some("early"));
+        let mut r = l.clone();
+        r[0].revoked = Some(12);
+        assert_eq!(admit(&r, &token, 15, |_| true).err(), Some("revoked"));
     }
 
     #[test]

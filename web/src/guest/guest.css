@@ -365,6 +365,26 @@ p b {
   width: 17px;
   height: 17px;
 }
+.g-sound {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 4;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  background: var(--accent);
+  color: var(--on-accent);
+  border: 0;
+  border-radius: 999px;
+  padding: 14px 22px;
+  font-weight: 700;
+}
+.g-sound svg {
+  width: 20px;
+  height: 20px;
+}
 .g-rec {
   position: absolute;
   right: 16px;

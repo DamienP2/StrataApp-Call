@@ -25,6 +25,7 @@ pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/api/state", get(state))
         .route("/api/place", post(place))
+        .route("/api/guests/{id}/hang", post(hang_guest))
         .route("/api/channels/{n}", post(channel))
         .route("/api/channels/{n}/hang", post(hang))
         .route("/api/channels/{n}/preview", get(preview))
@@ -218,8 +219,10 @@ fn issues(
     let secs = |t: Option<std::time::Instant>| t.map_or(0, |t| t.elapsed().as_secs());
     let mut out = Vec::new();
     let mxl = app.mxl();
-    if !g.linked {
-        if now_ms().saturating_sub(g.since) > 15_000 {
+    if g.away.is_some() {
+        out.push("Reconnexion…".into());
+    } else if !g.linked {
+        if now_ms().saturating_sub(g.since.max(g.back)) > 15_000 {
             out.push(format!(
                 "Pas de liaison média avec l'invité (UDP {}–{}, relais {})",
                 s.udp_min, s.udp_max, s.turn_port
@@ -345,12 +348,28 @@ async fn channel(
     Ok(Json(json!({ "ok": true })))
 }
 
+/// Raccroche un invité en attente (un absent garde sa place jusque-là).
+async fn hang_guest(
+    State(app): State<Arc<App>>,
+    me: User,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    forbid(&me, "call.channels")?;
+    if !app.hub.board.lock().unwrap().guests.contains_key(&id) {
+        return Err((StatusCode::NOT_FOUND, "Cet invité n'est plus connecté".into()));
+    }
+    crate::signal::hang_up(&app, &id);
+    tracing::info!("{} hung up guest {id}", me.display);
+    app.changed();
+    Ok(Json(json!({ "guest": id })))
+}
+
 async fn hang(State(app): State<Arc<App>>, me: User, Path(n): Path<u8>) -> ApiResult<Json<Value>> {
     forbid(&me, "call.channels")?;
     channel_no(n)?;
     let id = app.hub.board.lock().unwrap().hang(n);
     if let Some(id) = &id {
-        app.hub.close_guest(id);
+        crate::signal::hang_up(&app, id);
         if let Some(d) = &app.demo {
             d.hung(id);
         }

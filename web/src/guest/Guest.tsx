@@ -17,6 +17,8 @@ interface Welcome {
   quality: '720p' | '1080p';
   phone: boolean;
   demo?: boolean;
+  /** Il était déjà là (page rechargée, réseau perdu) : ses tests, ses réglages. */
+  kept?: { tests: Record<Exclude<Step, 'hello' | 'live'>, 'todo' | Check>; eq: Eq; cam: boolean; mic: boolean } | null;
 }
 
 interface View {
@@ -46,6 +48,26 @@ interface Eq {
 type Step = 'hello' | 'cam' | 'mic' | 'spk' | 'net' | 'live';
 
 const token = decodeURIComponent(location.pathname.split('/j/')[1] ?? '').split('/')[0];
+
+/** Cet onglet : gardé quand la page est rechargée, qui reprend alors sa session. */
+const tab = (() => {
+  try {
+    const k = 'call.tab';
+    const id = sessionStorage.getItem(k) ?? [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    sessionStorage.setItem(k, id);
+    return id;
+  } catch {
+    return '';
+  }
+})();
+
+/** L'étape où il en était : la première pas encore passée. */
+function stepOf(kept: Welcome['kept']): Step {
+  const t = kept?.tests;
+  if (!t) return 'cam';
+  const passed = (c: string) => c === 'ok' || c === 'warn';
+  return !passed(t.cam) ? 'cam' : !passed(t.mic) ? 'mic' : !passed(t.spk) ? 'spk' : t.net === 'todo' ? 'net' : 'live';
+}
 
 function hm(ms: number): string {
   const d = new Date(ms);
@@ -133,6 +155,8 @@ export function Guest() {
   const [camOn, setCamOn] = useState(true);
   const [error, setError] = useState('');
   const [hasReturn, setHasReturn] = useState(false);
+  const [resuming, setResuming] = useState(false);
+  const [needTap, setNeedTap] = useState(false);
 
   const ws = useRef<WebSocket | null>(null);
   const pc = useRef<RTCPeerConnection | null>(null);
@@ -156,7 +180,7 @@ export function Guest() {
     let gone = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const open = () => {
-      const s = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/j/api/ws?t=${encodeURIComponent(token)}`);
+      const s = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/j/api/ws?t=${encodeURIComponent(token)}&tab=${tab}`);
       ws.current = s;
       s.onmessage = (e) => void onMessage(JSON.parse(e.data as string));
       s.onclose = () => {
@@ -185,9 +209,7 @@ export function Guest() {
   async function onMessage(m: Record<string, unknown>) {
     switch (m.t) {
       case 'welcome':
-        setW(m as unknown as Welcome);
-        eq.current.quality = (m.quality as Eq['quality']) ?? '1080p';
-        if (local.current) send({ t: 'rtc' });
+        welcomed(m as unknown as Welcome);
         break;
       case 'end':
         setEnd({ why: String(m.why), opens: (m.opens as number) ?? undefined });
@@ -213,6 +235,24 @@ export function Guest() {
       case 'eq':
         await applyEq(m.eq as Eq);
         break;
+    }
+  }
+
+  function welcomed(n: Welcome) {
+    setW(n);
+    wRef.current = n;
+    if (n.kept) eq.current = n.kept.eq;
+    else eq.current.quality = n.quality ?? '1080p';
+    if (local.current) {
+      // Seule la signalisation était perdue : le lien média qui tient encore reste.
+      if (!n.kept) for (const [k, v] of Object.entries(checksRef.current)) send({ t: 'check', k, v });
+      if (!n.kept || pc.current?.connectionState !== 'connected') send({ t: 'rtc' });
+      void caps();
+      send({ t: 'state', cam: camOnRef.current, mic: micOnRef.current, eq: eq.current });
+    } else if (n.kept) {
+      // La page a été rechargée : on reprend où on en était.
+      setResuming(true);
+      void start().finally(() => setResuming(false));
     }
   }
 
@@ -278,18 +318,70 @@ export function Guest() {
       return;
     }
     try {
-      actx.current = new AudioContext();
-      const s = await media();
+      const kept = wRef.current?.kept;
+      actx.current ??= new AudioContext();
+      const s = await media().catch((e: unknown) => {
+        // L'appareil choisi n'est plus là : celui par défaut.
+        if (!eq.current.camId && !eq.current.micId) throw e;
+        eq.current = { ...eq.current, camId: '', micId: '' };
+        return media();
+      });
       local.current = s;
       if (selfVideo.current) selfVideo.current.srcObject = s;
-      sentAudio.current = processedAudio(s);
-      setStep('cam');
+      const processed = processedAudio(s);
+      // Page rechargée : tant que l'invité n'a rien touché, le navigateur garde le son traité muet ;
+      // le micro part alors tel quel.
+      sentAudio.current = (await awake(actx.current)) ? processed : s.getAudioTracks()[0];
+      if (sentAudio.current !== processed) onTouch(() => void swapAudio(processed));
+      const cam = kept?.cam ?? true;
+      const mic = kept?.mic ?? true;
+      s.getVideoTracks().forEach((t) => (t.enabled = cam));
+      [...s.getAudioTracks(), processed].forEach((t) => (t.enabled = mic));
+      micOnRef.current = mic;
+      setCamOn(cam);
+      const at = stepOf(kept);
+      if (kept) setChecks(Object.fromEntries(Object.entries(kept.tests).filter(([, v]) => v !== 'todo')) as Record<string, Check>);
+      setStep(at);
       send({ t: 'rtc' });
       void caps();
-      send({ t: 'state', cam: true, mic: true, eq: eq.current });
+      send({ t: 'state', cam, mic, eq: eq.current });
     } catch {
       setError('Autorisez la caméra et le micro.');
     }
+  }
+
+  /** Le son de la page est-il permis ? (Pas avant un geste, après un rechargement.) */
+  async function awake(c: AudioContext): Promise<boolean> {
+    await Promise.race([c.resume().catch(() => {}), new Promise((r) => setTimeout(r, 400))]);
+    return c.state === 'running';
+  }
+
+  /** Au premier geste de l'invité. */
+  function onTouch(f: () => void) {
+    addEventListener('pointerup', f, { once: true, capture: true });
+  }
+
+  async function swapAudio(processed: MediaStreamTrack) {
+    if (!actx.current || !(await awake(actx.current)) || sentAudio.current?.readyState === 'ended') return;
+    for (const sd of pc.current?.getSenders() ?? []) if (sd.track?.kind === 'audio') await sd.replaceTrack(processed);
+    sentAudio.current = processed;
+    processed.enabled = micOnRef.current;
+  }
+
+  /** Le retour, avec son son ; refusé par le navigateur avant un geste : muet, et un bouton. */
+  function playReturn() {
+    const v = retVideo.current;
+    if (!v || !v.srcObject || !v.paused) return;
+    v.muted = false;
+    v.play().then(
+      () => setNeedTap(false),
+      (e: DOMException) => {
+        if (e.name !== 'NotAllowedError') return;
+        v.muted = true;
+        setNeedTap(true);
+        void v.play().catch(() => {});
+      },
+    );
   }
 
   async function answer(sdp: string) {
@@ -319,9 +411,10 @@ export function Guest() {
   }
 
   const wRef = useRef<Welcome | null>(null);
+  const checksRef = useRef(checks);
   useEffect(() => {
-    wRef.current = w;
-  }, [w]);
+    checksRef.current = checks;
+  }, [checks]);
 
   function check(k: string, v: Check) {
     setChecks((c) => ({ ...c, [k]: v }));
@@ -445,6 +538,7 @@ export function Guest() {
   }
 
   const camOnRef = useRef(true);
+  const micOnRef = useRef(true);
   useEffect(() => {
     camOnRef.current = camOn;
   }, [camOn]);
@@ -467,12 +561,14 @@ export function Guest() {
     if (selfVideo.current && local.current && selfVideo.current.srcObject !== local.current) selfVideo.current.srcObject = local.current;
     if (pipVideo.current && local.current && pipVideo.current.srcObject !== local.current) pipVideo.current.srcObject = local.current;
     if (retVideo.current && retVideo.current.srcObject !== remote.current) retVideo.current.srcObject = remote.current;
+    if (retVideo.current && linked && !needTap) playReturn();
   });
 
   function setDevice(k: string, on: boolean) {
     const tracks = k === 'cam' ? local.current?.getVideoTracks() : [...(local.current?.getAudioTracks() ?? []), ...(sentAudio.current ? [sentAudio.current] : [])];
     tracks?.forEach((t) => (t.enabled = on));
     if (k === 'cam') setCamOn(on);
+    else micOnRef.current = on;
     send({ t: 'state', [k]: on });
   }
 
@@ -529,6 +625,14 @@ export function Guest() {
   // ---------- Affichage ----------
   if (end) return <Ended why={end.why} opens={end.opens} />;
   if (!w) return <div className="g-blank" />;
+  if (resuming && step === 'hello')
+    return (
+      <div className="g-screen">
+        <div className="g-col g-center-all">
+          <div className="g-spin" />
+        </div>
+      </div>
+    );
 
   const fmt = view?.fmt ?? w.fmt;
   const wrongWay = w.phone && (fmt === '16:9' ? portrait : !portrait);
@@ -562,7 +666,7 @@ export function Guest() {
             {error && <p className="g-err">{error}</p>}
             <p className="g-muted g-small">Avec des écouteurs, c'est mieux.</p>
             <button className="g-big primary" onClick={() => void start()}>
-              Commencer
+              {w.kept ? 'Reprendre' : 'Commencer'}
             </button>
           </div>
         </div>
@@ -684,6 +788,18 @@ export function Guest() {
           ) : (
             <button className="g-leave g-leave-top" onClick={() => leave()}>
               Quitter
+            </button>
+          )}
+          {needTap && view?.ret && (
+            <button
+              className="g-sound"
+              onClick={() => {
+                const v = retVideo.current;
+                if (v) v.muted = false;
+                void v?.play().then(() => setNeedTap(false));
+              }}
+            >
+              {SPK}Activer le son
             </button>
           )}
           {!linked && <div className="g-link-lost" />}

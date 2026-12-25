@@ -49,6 +49,8 @@ export interface Guest {
   auto: number | null;
   fmt: Fmt;
   linked: boolean;
+  /** Sa page ne répond plus depuis cet instant : sa place l'attend. */
+  away?: number | null;
   snap: boolean;
 }
 

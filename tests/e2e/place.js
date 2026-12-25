@@ -112,6 +112,34 @@ const ok = (c, m) => {
   });
   ok(inb.video && inb.video.frames > 0, `l'invité voit le retour (${inb.video && inb.video.frames} images)`);
   ok(inb.audio && inb.audio.bytes > 0, `l'invité entend le retour (${inb.audio && inb.audio.bytes} octets)`);
+  // L'invité recharge sa page : il reste sur le canal, sans refaire le test, image et retour reviennent.
+  const was = c.guest.id;
+  await p.reload();
+  await p.waitForSelector('.g-stage', { timeout: 10000 });
+  const t0 = Date.now();
+  await p.waitForSelector('.g-link-lost', { state: 'detached', timeout: 15000 });
+  await r.waitForTimeout(3000);
+  for (let i = 0; i < 30; i++) {
+    c = (await api('GET', '/api/state')).channels[0];
+    if (c.guest && c.guest.linked && c.live && c.retLive) break;
+    await r.waitForTimeout(500);
+  }
+  ok(c.guest && c.guest.id === was && c.live && c.retLive, `page rechargée : même canal, image et retour (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
+  const again = await p.evaluate(async () => {
+    const n = async () => {
+      let v = 0;
+      (await window.__pcs[window.__pcs.length - 1].getStats()).forEach((x) => {
+        if (x.type === 'inbound-rtp' && x.kind === 'video') v = x.framesDecoded || 0;
+      });
+      return v;
+    };
+    const a = await n();
+    await new Promise((f) => setTimeout(f, 2000));
+    return (await n()) - a;
+  });
+  ok(again > 20, `le retour avance après le rechargement (${again} images en 2 s)`);
+  const pre = async () => r.evaluate(async () => (await (await fetch('/api/channels/1/preview')).blob()).size);
+  ok((await pre()) > 500, 'aperçu du canal');
   await r.screenshot({ path: `${OUT}/place-regie.png` });
   await p.screenshot({ path: `${OUT}/place-invite.png` });
   await api('POST', '/api/channels/1/hang').catch(() => {});

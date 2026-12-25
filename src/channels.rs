@@ -18,6 +18,8 @@ use crate::{
 struct ChanRt {
     ingest: Option<Ingest>,
     ret: Option<Return>,
+    /// Le lien WebRTC dont ils se servent : un autre (la page rechargée), et ils repartent.
+    peer: usize,
     ret_src: ReturnSrc,
     /// Le dernier échec de démarrage (dit une fois).
     error: Option<String>,
@@ -146,6 +148,11 @@ impl Media {
                 .as_deref()
                 .and_then(|g| self.peer(g))
                 .filter(|p| p.connected.load(std::sync::atomic::Ordering::Relaxed));
+            let key = peer.as_ref().map_or(0, |p| Arc::as_ptr(p) as usize);
+            let other = {
+                let mut c = self.chans.lock().unwrap();
+                std::mem::replace(&mut c[i].peer, key) != key
+            };
             let cfg = s.channel(n);
             let src = ReturnSrc {
                 video: sources
@@ -159,7 +166,7 @@ impl Media {
             let restart_in = {
                 let c = self.chans.lock().unwrap();
                 match (&c[i].ingest, &want, &peer) {
-                    (Some(g), Some(w), Some(_)) => &g.guest != w || g.fmt != fmt,
+                    (Some(g), Some(w), Some(_)) => other || &g.guest != w || g.fmt != fmt,
                     (None, Some(_), Some(_)) => true,
                     (Some(_), _, _) => true,
                     _ => false,
@@ -201,7 +208,7 @@ impl Media {
             let restart_ret = {
                 let c = self.chans.lock().unwrap();
                 match (&c[i].ret, &want, &peer) {
-                    (Some(r), Some(w), Some(_)) => &r.guest != w || c[i].ret_src != src,
+                    (Some(r), Some(w), Some(_)) => other || &r.guest != w || c[i].ret_src != src,
                     (None, Some(_), Some(_)) => true,
                     (Some(_), _, _) => true,
                     _ => false,

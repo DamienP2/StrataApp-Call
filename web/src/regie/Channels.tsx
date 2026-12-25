@@ -210,7 +210,12 @@ export function Channels({ s, me, onInvite }: { s: State; me: Me; onInvite: () =
                   <b className="cl-ell">{g.name}</b>
                   <div className="cl-muted cl-small cl-ell">{[g.show, g.device].filter(Boolean).join(' · ')}</div>
                   <div className="cl-wrow">
-                    {g.ready ? (
+                    {g.away ? (
+                      <>
+                        <span className="cl-dot warn" />
+                        <span className="cl-t2 cl-small">Reconnexion…</span>
+                      </>
+                    ) : g.ready ? (
                       <Checks g={g} device={false} />
                     ) : (
                       <>
@@ -220,6 +225,11 @@ export function Channels({ s, me, onInvite }: { s: State; me: Me; onInvite: () =
                     )}
                     <span className="cl-sp" />
                     {g.auto ? <span className="cl-tag">Auto → {g.auto}</span> : null}
+                    {g.away && canMove && (
+                      <button type="button" className="cl-ib" title="Raccrocher" onClick={() => void api('POST', `/api/guests/${g.id}/hang`).catch((e: Error) => toast(e.message, 'error'))}>
+                        <PhoneOff />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -514,7 +524,7 @@ function ChannelCard({
 
 /** Le port d'une entrée de Call dans le Routage du Core, où se relie sa source. */
 function flowUrl(cockpit: string | null, input: string): string {
-  const path = `reglages/flux/gestion/sorties/plugins#${encodeURIComponent(`in:call/${input}`)}`;
+  const path = `reglages/flux/routage#${encodeURIComponent(`i:call/${input}`)}`;
   try {
     return new URL(path, new URL(cockpit || '/', location.href)).toString();
   } catch {

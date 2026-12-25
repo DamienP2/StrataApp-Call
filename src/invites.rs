@@ -252,7 +252,7 @@ pub fn revoke(app: &Arc<App>, id: &str) -> Result<(), Err> {
     }
     app.hub
         .to_guest(id, &json!({ "t": "end", "why": "revoked" }));
-    app.hub.close_guest(id);
+    crate::signal::hang_up(app, id);
     app.save();
     app.changed();
     Ok(())
@@ -388,6 +388,7 @@ pub async fn scheduler(app: Arc<App>) {
                 b.lock().unwrap().remove(&id);
             });
         }
+        crate::signal::sweep(&app);
         let _ = tokio::time::timeout(Duration::from_secs(5), app.mail_wake.notified()).await;
     }
 }

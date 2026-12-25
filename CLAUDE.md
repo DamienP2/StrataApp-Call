@@ -24,8 +24,7 @@ mode Matrice, `mx` (la matrice ; chaque canal y entend sa voie `mx_rx_ch`). Sort
 (`/strata/outputs`) : les canaux `1`…`4` et, en mode Matrice, `mx` (`call/matrix/audio` : le
 micro de chaque invité sur sa voie `mx_tx_ch`, mélangés s'ils partagent une voie ; autant de
 voies que la dernière réglée, ou que le flux ST 2110 son relié). La régie montre chaque source en
-lecture, un lien vers son port (`<Core>/reglages/flux/gestion/sorties/plugins#in:call/<entrée>`,
-qui mène au Routage). Seuls les numéros de voie restent dans Réglages › Call › Intercom.
+lecture, un lien vers son port (`<Core>/reglages/flux/routage#i:call/<entrée>`). Seuls les numéros de voie restent dans Réglages › Call › Intercom.
 
 - **Deux écouteurs.** L'interne (`STRATA_APP_BIND`, 127.0.0.1:8107 par défaut) : la régie, le
   Core, l'API interne. Le public (`publicBind`:`httpsPort`, HTTPS obligatoire) : seulement la page

@@ -1,7 +1,9 @@
 //! La signalisation, par WebSocket.
 //!
 //! - **Invité** (`/j/api/ws?t=<jeton>`, sans compte : chemin public du Core) : le jeton doit
-//!   valoir (connu, pas expiré) et n'avoir aucune autre session ouverte. Il dit ses tests, ses
+//!   valoir (connu, pas expiré) et n'avoir aucune autre session ouverte. Sa page rechargée (ou son
+//!   réseau perdu), il garde sa place, son canal et ses tests jusqu'à ce qu'il revienne, quitte ou
+//!   soit raccroché. Il dit ses tests, ses
 //!   mesures, ses appareils ; le serveur lui propose le lien WebRTC, lui dit où il est (file,
 //!   canal, Off), son tally, quand la régie lui parle, et lui transmet les demandes de la régie
 //!   (équipement, caméra et micro).
@@ -34,8 +36,8 @@ use tokio::sync::mpsc;
 use crate::{
     can,
     hub::{Link, Op, Out},
-    model::{self, find_token, now_ms, Check, Guest, Kind, Tally},
-    rtc::{self, Event, Peer, Profile},
+    model::{self, now_ms, Check, Guest, Kind, Tally},
+    rtc::{self, Event, Profile},
     user::User,
     App,
 };
@@ -51,6 +53,9 @@ static SESSION: AtomicU64 = AtomicU64::new(1);
 pub struct Tq {
     #[serde(default)]
     t: String,
+    /// L'onglet : le même après un rechargement, qui reprend alors la session.
+    #[serde(default)]
+    tab: String,
 }
 
 /// L'appareil d'après le navigateur : son nom court, et si c'est un téléphone.
@@ -106,7 +111,7 @@ pub async fn guest_ws(
         .to_string();
     let ip = crate::public::client_ip(&headers, from.ip());
     ws.max_message_size(1 << 20)
-        .on_upgrade(move |s| guest_session(app, q.t, ua, ip, s))
+        .on_upgrade(move |s| guest_session(app, q, ua, ip, s))
 }
 
 async fn send(sink: &mut futures_util::stream::SplitSink<WebSocket, Message>, v: Value) -> bool {
@@ -173,7 +178,7 @@ fn with_guest(app: &App, id: &str, f: impl FnOnce(&mut Guest)) {
 
 async fn guest_session(
     app: Arc<App>,
-    token: String,
+    Tq { t: token, tab }: Tq,
     ua: String,
     ip: std::net::IpAddr,
     socket: WebSocket,
@@ -186,7 +191,8 @@ async fn guest_session(
     }
     let inv = {
         let list = app.hub.invites.lock().unwrap();
-        match find_token(&list, &token, now_ms()) {
+        let here = |id: &str| app.hub.board.lock().unwrap().guests.contains_key(id);
+        match model::admit(&list, &token, now_ms(), here) {
             Ok(i) => Ok(i.clone()),
             Err(why) => Err((
                 why,
@@ -220,12 +226,16 @@ async fn guest_session(
     let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
     let taken = {
         let mut links = app.hub.links.lock().unwrap();
-        let taken = links.contains_key(&inv.id);
+        // Le même onglet : la page est rechargée avant que l'ancien lien ne soit fermé.
+        let taken = links
+            .get(&inv.id)
+            .is_some_and(|l| tab.is_empty() || l.tab != tab);
         if !taken {
             links.insert(
                 inv.id.clone(),
                 Link {
                     session,
+                    tab,
                     tx,
                     last: String::new(),
                 },
@@ -251,35 +261,64 @@ async fn guest_session(
         quality: s.max_quality.clone(),
         ..model::Equipment::default()
     };
-    app.hub.board.lock().unwrap().join(Guest {
-        id: inv.id.clone(),
-        name: inv.name.clone(),
-        kind: inv.kind,
-        show: inv.show.clone(),
-        device,
-        phone,
-        since: now_ms(),
-        auto: (inv.target > 0).then_some(inv.target),
-        fmt: inv.fmt,
-        eq,
-        ..Guest::default()
-    });
+    // Ce que disait son lien WebRTC d'avant ne compte plus ; un lien d'avant bloqué est abandonné.
+    let (_, erx) = app.hub.events_of(&inv.id);
+    let mut erx = match tokio::time::timeout(Duration::from_secs(2), erx.lock_owned()).await {
+        Ok(g) => g,
+        Err(_) => {
+            app.hub.forget_events(&inv.id);
+            app.hub.events_of(&inv.id).1.lock_owned().await
+        }
+    };
+    while erx.try_recv().is_ok() {}
+    let connected = app
+        .media
+        .peer(&inv.id)
+        .is_some_and(|p| p.connected.load(Ordering::Relaxed));
+    let (kept, guest) = {
+        let mut b = app.hub.board.lock().unwrap();
+        let kept = b.come_back(&inv.id, &device, phone, now_ms());
+        if !kept {
+            b.join(Guest {
+                id: inv.id.clone(),
+                name: inv.name.clone(),
+                kind: inv.kind,
+                show: inv.show.clone(),
+                device,
+                phone,
+                since: now_ms(),
+                auto: (inv.target > 0).then_some(inv.target),
+                fmt: inv.fmt,
+                eq,
+                ..Guest::default()
+            });
+        }
+        let g = b.guests.get_mut(&inv.id);
+        if let Some(g) = g {
+            g.linked = connected;
+        }
+        (
+            kept,
+            b.guests.get(&inv.id).map(|g| {
+                json!({ "tests": g.tests, "eq": g.eq, "cam": g.cam, "mic": g.mic })
+            }),
+        )
+    };
     // Le relais : des identifiants pour 12 h, liés à cette invitation.
     let (tu, tp) = crate::turn::credentials(&app.turn_secret, &inv.id, now_ms() / 1000 + 12 * 3600);
     let welcome = json!({
         "t": "welcome", "name": inv.name, "show": inv.show, "air": inv.air, "kind": inv.kind,
         "fmt": inv.fmt, "ice": s.ice_servers(&crate::public::host(&s), &tu, &tp, app.public_https.lock().unwrap().map(|h| h.0)), "quality": s.max_quality, "phone": phone,
-        "demo": app.demo.is_some(),
+        "demo": app.demo.is_some(), "kept": guest.filter(|_| kept),
     });
     let ok = send(&mut sink, welcome).await;
     tracing::info!(
-        "guest {} connected ({})",
+        "guest {} {} ({})",
         inv.name,
+        if kept { "came back" } else { "connected" },
         if phone { "phone" } else { "computer" }
     );
     app.changed();
-    let (etx, mut erx) = mpsc::unbounded_channel::<Event>();
-    let mut peer: Option<Arc<Peer>> = None;
     let mut check = tokio::time::interval(Duration::from_secs(15));
     let mut end = if ok { None } else { Some("closed") };
     while end.is_none() {
@@ -287,7 +326,7 @@ async fn guest_session(
             m = stream.next() => match m {
                 Some(Ok(Message::Text(t))) => {
                     let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
-                    match on_guest(&app, &inv.id, inv.kind, &v, &mut peer, &etx).await {
+                    match on_guest(&app, &inv.id, inv.kind, &v).await {
                         Ok(Some(reply)) => if !send(&mut sink, reply).await { end = Some("closed") },
                         Ok(None) => {}
                         Err(e) => { let _ = send(&mut sink, json!({"t": "error", "error": e})).await; }
@@ -299,7 +338,8 @@ async fn guest_session(
             },
             o = rx.recv() => match o {
                 Some(Out::Text(s)) => if sink.send(Message::Text(s.into())).await.is_err() { end = Some("closed") },
-                Some(Out::Close) | None => end = Some("hung up"),
+                Some(Out::Close) => end = Some("hung up"),
+                None => end = Some("replaced"),
             },
             Some(e) = erx.recv() => match e {
                 Event::Ice(c) => if !send(&mut sink, json!({"t": "ice", "c": c})).await { end = Some("closed") },
@@ -323,27 +363,85 @@ async fn guest_session(
         let _ = send(&mut sink, json!({"t": "end", "why": "hang"})).await;
     }
     let _ = sink.close().await;
-    // Parti : sa place se libère.
+    drop(erx);
+    let end = end.unwrap_or("closed");
     {
         let mut links = app.hub.links.lock().unwrap();
-        if links.get(&inv.id).is_some_and(|l| l.session == session) {
-            links.remove(&inv.id);
-        }
+        match links.get(&inv.id) {
+            // Sa page rechargée a déjà repris la session.
+            Some(l) if l.session != session => return,
+            _ => links.remove(&inv.id),
+        };
     }
-    app.hub.board.lock().unwrap().remove(&inv.id);
-    app.hub.snaps.lock().unwrap().remove(&inv.id);
-    if let Some(p) = app.media.peers.lock().unwrap().remove(&inv.id) {
-        tokio::spawn(async move { p.close().await });
+    if end == "closed" {
+        // Ni parti ni raccroché : sa place l'attend.
+        app.hub
+            .board
+            .lock()
+            .unwrap()
+            .leave_open(&inv.id, now_ms());
+        tracing::info!("guest {} lost, place kept", inv.name);
+    } else {
+        gone(&app, &inv.id);
+        tracing::info!("guest {} left ({end})", inv.name);
     }
-    {
-        let mut st = app.off.st.lock().unwrap();
-        if st.guest.as_deref() == Some(inv.id.as_str()) && st.jpeer.is_none() {
-            st.guest = None;
-        }
-    }
-    tracing::info!("guest {} left ({})", inv.name, end.unwrap_or(""));
     app.changed();
 }
+
+/// Parti pour de bon (il a quitté, la régie a raccroché, l'invitation est annulée) : sa place se
+/// libère.
+pub fn gone(app: &App, id: &str) {
+    app.hub.board.lock().unwrap().remove(id);
+    app.hub.snaps.lock().unwrap().remove(id);
+    app.hub.forget_events(id);
+    if let Some(p) = app.media.peers.lock().unwrap().remove(id) {
+        tokio::spawn(async move { p.close().await });
+    }
+    let mut st = app.off.st.lock().unwrap();
+    if st.guest.as_deref() == Some(id) && st.jpeer.is_none() {
+        st.guest = None;
+    }
+}
+
+/// Ferme la page d'un invité, ou libère la place gardée de celui qui n'a plus de page.
+pub fn hang_up(app: &App, id: &str) {
+    if app.hub.is_open(id) {
+        app.hub.close_guest(id);
+    } else {
+        gone(app, id);
+    }
+}
+
+/// Les absents dont l'invitation est fermée ou n'existe plus ne sont plus attendus.
+pub fn sweep(app: &Arc<App>) {
+    let now = now_ms();
+    let away: Vec<String> = {
+        let b = app.hub.board.lock().unwrap();
+        let old = |g: &&Guest| g.away.is_some_and(|t| now.saturating_sub(t) > AWAY_AFTER_CLOSE_MS);
+        b.guests
+            .values()
+            .filter(old)
+            .map(|g| g.id.clone())
+            .collect()
+    };
+    for id in away {
+        let open = app
+            .hub
+            .invites
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|i| i.id == id && i.revoked.is_none() && now < i.closes);
+        if !open && !app.hub.is_open(&id) {
+            tracing::info!("guest {id} no longer expected: the invitation is closed");
+            gone(app, &id);
+            app.changed();
+        }
+    }
+}
+
+/// L'invitation fermée, un absent est encore attendu ce temps-là (une page qui se recharge).
+const AWAY_AFTER_CLOSE_MS: u64 = 120_000;
 
 /// Un message de l'invité ; la réponse à lui renvoyer, s'il y en a une.
 async fn on_guest(
@@ -351,14 +449,14 @@ async fn on_guest(
     id: &str,
     kind: Kind,
     v: &Value,
-    peer: &mut Option<Arc<Peer>>,
-    etx: &mpsc::UnboundedSender<Event>,
 ) -> Result<Option<Value>, String> {
+    let peer = || app.media.peer(id);
     let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
     match v["t"].as_str().unwrap_or_default() {
         // Sa caméra et son micro sont prêts : le serveur propose le lien.
         "rtc" => {
-            if let Some(p) = peer.take() {
+            let old = app.media.peers.lock().unwrap().remove(id);
+            if let Some(p) = old {
                 p.close().await;
             }
             let profile = if kind == Kind::Off {
@@ -366,23 +464,22 @@ async fn on_guest(
             } else {
                 Profile::Direct
             };
-            let p = Arc::new(rtc::peer(profile, &net(app, true), etx.clone()).await?);
+            let p = Arc::new(rtc::peer(profile, &net(app, true), app.hub.events_of(id).0).await?);
             let sdp = p.offer().await?;
             app.media
                 .peers
                 .lock()
                 .unwrap()
-                .insert(id.to_string(), p.clone());
-            *peer = Some(p);
+                .insert(id.to_string(), p);
             return Ok(Some(json!({ "t": "offer", "sdp": sdp })));
         }
         "answer" => {
-            if let Some(p) = peer {
+            if let Some(p) = peer() {
                 p.answer(&s("sdp")).await?;
             }
         }
         "ice" => {
-            if let Some(p) = peer {
+            if let Some(p) = peer() {
                 p.candidate(&v["c"]).await?;
             }
         }
