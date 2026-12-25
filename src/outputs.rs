@@ -71,7 +71,8 @@ pub fn matrix_dest(app: &App) -> Option<String> {
 }
 
 /// `GET /strata/outputs` : les canaux, une sortie chacun ; `outputs` : celle d'avant les canaux,
-/// que le Core reprend.
+/// que le Core reprend ; `flow` : le flux MXL que le canal écrit, avec ou sans destination (la source
+/// « Call n » du Core).
 pub fn channels(app: &App) -> Value {
     let listed = app.outputs.listed.lock().unwrap().clone();
     let s = app.settings();
@@ -80,7 +81,7 @@ pub fn channels(app: &App) -> Value {
             let before: Vec<String> = destination_for(&listed, &s.channel(n).output, n)
                 .into_iter()
                 .collect();
-            json!({ "id": channel_id(n), "name": format!("Call {n}"), "many": false, "outputs": before })
+            json!({ "id": channel_id(n), "name": format!("Call {n}"), "many": false, "outputs": before, "flow": channel_flow(n) })
         })
         .collect();
     if !s.builtin() {
