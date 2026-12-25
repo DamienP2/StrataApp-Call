@@ -1,4 +1,4 @@
-/* La page de l'invité : les couleurs et les cartes de Strata, rien d'autre. */
+/* La page de l'invité : les couleurs de Strata, une chose par écran. */
 :root {
   --bg: #0b0c12;
   --panel: #12141d;
@@ -64,7 +64,7 @@ button {
   color: var(--warn);
 }
 h1 {
-  font-size: 28px;
+  font-size: 30px;
   line-height: 1.15;
 }
 h2 {
@@ -104,7 +104,103 @@ h2 {
   font-size: 15px;
 }
 
-/* Bienvenue, fin */
+/* Un écran du test : les étapes, la question, une chose à regarder, un bouton */
+.g-step {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 30px 24px max(34px, env(safe-area-inset-bottom));
+}
+.g-steps {
+  flex: none;
+  display: flex;
+  margin-bottom: 30px;
+}
+.g-steps > span {
+  display: flex;
+  align-items: center;
+}
+.g-steps i {
+  width: 34px;
+  height: 2px;
+  margin: 0 8px;
+  border-radius: 1px;
+  background: var(--line);
+}
+.g-steps i.done {
+  background: rgba(34, 197, 94, 0.4);
+}
+.g-steps button {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--text-3);
+}
+.g-steps button:disabled {
+  cursor: default;
+}
+.g-steps button.on {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.g-steps button.done {
+  background: rgba(34, 197, 94, 0.15);
+  color: var(--ok);
+}
+.g-steps button.done svg {
+  stroke-width: 3;
+}
+.g-step h1 {
+  flex: none;
+  text-align: center;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.g-stage-in {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  padding: 22px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 22px;
+}
+.g-foot {
+  flex: none;
+  width: 100%;
+  max-width: 340px;
+}
+.g-hi {
+  display: flex;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+.g-hi span {
+  width: 76px;
+  height: 76px;
+  display: grid;
+  place-items: center;
+  border-radius: 24px;
+  background: var(--panel);
+  color: var(--accent);
+}
+.g-hi svg {
+  width: 30px;
+  height: 30px;
+  stroke-width: 1.7;
+}
 .g-hello {
   flex: 1;
   display: flex;
@@ -115,54 +211,52 @@ h2 {
   padding: 24px;
   text-align: center;
 }
-.g-hello .g-big {
-  width: min(320px, 100%);
-  margin-top: 14px;
-}
 .g-big {
-  flex: none;
   width: 100%;
-  height: 46px;
-  font-size: 15px;
-  border-radius: 10px;
+  height: 52px;
+  font-size: 16px;
+  border-radius: 26px;
   font-weight: 600;
   border: 0;
 }
 .g-big.ghost {
   background: var(--panel-3);
 }
-.primary,
-.g-page button.primary {
+.g-big.primary {
   background: var(--accent);
   color: var(--on-accent);
 }
-.g-page .g-big:disabled {
+.g-big.primary:disabled {
   background: var(--panel-3);
   color: var(--text-3);
   cursor: default;
 }
+.g-two,
 .g-two-eq {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr 1.6fr;
   gap: 10px;
 }
-
-/* Le test : l'image, et les quatre cartes */
-.g-test {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
-  gap: 16px;
-  padding: 16px max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+.g-two-eq {
+  grid-template-columns: 1fr 1fr;
 }
 .g-view {
   position: relative;
+  flex: 0 1 auto;
   min-height: 0;
-  border-radius: 12px;
+  width: 100%;
+  max-width: 520px;
+  aspect-ratio: 16 / 9;
+  border-radius: 20px;
   overflow: hidden;
   background: #000;
-  border: 1px solid var(--line);
+}
+.g-view.off {
+  position: absolute;
+  width: 2px;
+  height: 2px;
+  opacity: 0;
+  pointer-events: none;
 }
 .g-view video {
   position: absolute;
@@ -183,136 +277,119 @@ h2 {
   border: 0;
   border-radius: 50%;
 }
-.g-test aside {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-height: 0;
-}
-.g-cards {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  scrollbar-width: none;
-}
-.g-card {
+.g-pick {
+  position: relative;
   flex: none;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-}
-.g-card header {
+  max-width: 100%;
+  height: 38px;
+  padding: 0 14px;
   display: flex;
   align-items: center;
   gap: 9px;
-}
-.g-card header > svg {
+  border-radius: 19px;
+  background: var(--panel);
   color: var(--text-2);
 }
-.g-hint {
-  color: var(--text-2);
-  font-size: 13px;
-}
-.g-st {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  border: 2px solid var(--line);
-  display: grid;
-  place-items: center;
-  font-size: 13px;
-  font-weight: 800;
-}
-.g-st.ok,
-.g-st.warn,
-.g-st.fail {
-  border: 0;
-  color: #06210f;
-  background: var(--ok);
-}
-.g-st.warn {
-  background: var(--warn);
-}
-.g-st.fail {
-  background: var(--bad);
-}
-.g-st svg {
-  width: 13px;
-  height: 13px;
-  stroke-width: 3.4;
-}
-.g-st.busy {
-  border-top-color: var(--accent);
-  animation: g-turn 0.9s linear infinite;
-}
-.g-sel {
-  position: relative;
-  display: block;
-}
-.g-sel select {
-  appearance: none;
-  width: 100%;
-  height: 34px;
-  padding: 0 32px 0 10px;
-  font: inherit;
-  color: inherit;
-  background: var(--panel-2);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+.g-pick > span {
+  overflow: hidden;
   text-overflow: ellipsis;
-  cursor: pointer;
+  white-space: nowrap;
 }
-.g-sel svg {
-  position: absolute;
-  right: 10px;
-  top: 9px;
+.g-pick svg {
   width: 16px;
   height: 16px;
   color: var(--text-3);
-  pointer-events: none;
 }
-.g-row,
-.g-ask,
-.g-net {
-  display: flex;
-  align-items: center;
+/* 16 px : en dessous, un iPhone zoome la page quand on ouvre la liste. */
+.g-pick select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  font-size: 16px;
+  cursor: pointer;
 }
-.g-row {
-  gap: 14px;
+.g-pick:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
-.g-ask {
-  gap: 8px;
+.g-orb {
+  --o: 132px;
+  --c: var(--text-3);
+  --l: 0;
+  position: relative;
+  flex: none;
+  width: var(--o);
+  height: var(--o);
+  margin: calc(var(--o) * 0.5) 0 calc(var(--o) * 0.44);
 }
-.g-ask button,
-.g-ic {
-  height: 34px;
-  padding: 0 16px;
-  font-weight: 600;
-  background: var(--panel-3);
-  border: 0;
-  border-radius: 8px;
+.g-orb.ok {
+  --c: var(--ok);
 }
-.g-ic {
-  width: 34px;
-  padding: 0;
+.g-orb.accent {
+  --c: var(--accent);
+}
+.g-orb u,
+.g-orb span {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+}
+.g-orb u {
+  background: var(--c);
+  opacity: 0.08;
+  transform: scale(calc(1 + var(--l)));
+}
+.g-orb u:nth-child(2) {
+  opacity: 0.18;
+  transform: scale(calc(1 + var(--l) * 0.6));
+}
+.g-orb u:nth-child(3) {
+  opacity: 0.34;
+  transform: scale(calc(1 + var(--l) * 0.27));
+}
+.g-orb span {
   display: grid;
   place-items: center;
+  color: var(--c);
+  background: color-mix(in srgb, var(--c) 20%, var(--bg));
+}
+.g-orb svg {
+  width: 36%;
+  height: 36%;
+  stroke-width: 1.7;
+}
+.g-volume {
+  width: min(260px, 100%);
+  display: flex;
+}
+.g-res {
   flex: none;
+  width: 132px;
+  height: 132px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--ok);
+  color: #06210f;
+  font-size: 64px;
+  font-weight: 700;
 }
-.g-ic svg {
-  width: 14px;
-  height: 14px;
-  fill: currentColor;
+.g-res.warn {
+  background: var(--warn);
 }
-.g-row .g-vu {
-  flex: 1;
+.g-res.fail {
+  background: var(--bad);
+}
+.g-res svg {
+  width: 58px;
+  height: 58px;
+  stroke-width: 2.6;
+}
+.g-net {
+  color: var(--text-3);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Vumètre et volume, comme dans Strata */
@@ -371,30 +448,68 @@ h2 {
   outline-offset: 2px;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 560px) {
   .g-top {
     padding-left: 12px;
     padding-right: 12px;
   }
-  .g-test {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: min(200px, 26vh) minmax(0, 1fr);
-    gap: 10px;
-    padding: 10px 12px max(16px, env(safe-area-inset-bottom));
+  .g-step {
+    padding: 22px 16px max(26px, env(safe-area-inset-bottom));
   }
-  .g-cards {
-    gap: 8px;
+  .g-step h1 {
+    font-size: 27px;
   }
-  .g-card {
-    padding: 10px 12px;
-    gap: 10px;
+  .g-steps {
+    margin-bottom: 24px;
   }
-  .g-test .g-big {
-    height: 50px;
+  .g-steps i {
+    width: 26px;
   }
-  /* Sous 16 px, un iPhone zoome la page quand on ouvre une liste. */
-  .g-sel select {
-    font-size: 16px;
+  .g-foot {
+    max-width: none;
+  }
+  .g-view:not(.off) {
+    max-width: none;
+    max-height: 430px;
+    aspect-ratio: 4 / 5;
+    border-radius: 22px;
+  }
+}
+/* Téléphone couché : l'image à gauche, le reste à droite. */
+@media (max-height: 560px) and (min-width: 561px) {
+  .g-step {
+    max-width: 900px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 300px;
+    grid-template-rows: auto 1fr auto;
+    column-gap: 28px;
+    justify-items: center;
+    padding: 18px max(24px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+  }
+  .g-stage-in {
+    grid-column: 1;
+    grid-row: 1 / 4;
+    height: 100%;
+    padding: 0;
+    gap: 14px;
+  }
+  .g-steps {
+    grid-column: 2;
+    margin: 0 0 20px;
+  }
+  .g-steps i {
+    width: 22px;
+  }
+  .g-step > h1 {
+    grid-column: 2;
+    font-size: 24px;
+  }
+  .g-foot {
+    grid-column: 2;
+    grid-row: 3;
+  }
+  .g-orb {
+    --o: 100px;
   }
 }
 

@@ -1,5 +1,5 @@
 // Essai Playwright (Chromium) en démo : tests/e2e/demo.sh lancé à côté ; node <ce fichier> <dossier des captures>.
-// L'invité recharge sa page : pendant le test (ce qui était validé le reste), sur un canal (il y reste,
+// L'invité recharge sa page : pendant le test (il reprend à la même étape), sur un canal (il y reste,
 // sans refaire le test) ; il ferme son onglet et rouvre son lien ; un autre navigateur est refusé ; raccroché, il part.
 const { chromium } = require('playwright');
 const OUT = process.argv[2];
@@ -41,16 +41,21 @@ const until = async (f, m, ms = 15000) => {
   };
   let p = await open();
   await p.click('text=Commencer');
-  await p.waitForSelector('.g-card:has-text("Micro")[data-state=ok]', { timeout: 20000 });
-  await p.click('.g-play');
-  await p.click('button:has-text("Oui")');
-  await p.waitForSelector('.g-big:not([disabled])', { timeout: 40000 });
-  ok(!(await me()).ready, 'test fini, pas encore rejoint : pas prêt pour la régie');
+  for (const k of ['cam', 'mic']) {
+    await p.waitForSelector(`[data-step=${k}] .g-foot .g-big:not([disabled])`, { timeout: 20000 });
+    await p.click('text=Continuer');
+  }
+  await p.waitForSelector('[data-step=spk]');
   await p.reload();
-  await p.waitForSelector('.g-test');
-  await p.waitForSelector('.g-card:has-text("Casque")[data-state=ok]');
-  ok(true, 'rechargée pendant le test : ce qui était validé le reste');
-  await p.waitForSelector('.g-big:not([disabled])', { timeout: 40000 });
+  await p.waitForSelector('[data-step=spk]');
+  ok(true, 'rechargée pendant le test : à la même étape');
+  await p.click('[aria-label=Micro]');
+  await p.waitForSelector('[data-step=mic]');
+  await p.click('text=Continuer');
+  ok(true, 'revenu au micro, puis reparti');
+  await p.click('button:has-text("Oui")');
+  await p.waitForSelector('[data-step=net] .g-foot .g-big:not([disabled])', { timeout: 40000 });
+  ok(!(await me()).ready, 'test fini, pas encore rejoint : pas prêt pour la régie');
   await p.click('text=Rejoindre');
   await p.waitForSelector("text=C'est prêt");
   await api('POST', '/api/channels/3/hang');
@@ -86,7 +91,7 @@ const until = async (f, m, ms = 15000) => {
   ok(true, 'après un raccrochage : le test recommence');
   // Absent en attente, raccroché par la régie.
   await p.click('text=Commencer');
-  await p.waitForSelector('.g-test');
+  await p.waitForSelector('[data-step=cam]');
   await p.close();
   await until(async () => (await me())?.away, 'absent en attente');
   await api('POST', `/api/guests/${(await me()).id}/hang`);

@@ -1,6 +1,6 @@
-// Les pièces de la page de l'invité : bandeau, cartes du test, vumètre, volume, son d'essai.
-import { useEffect, useRef, type ReactNode } from 'react';
-import { Check as Tick, ChevronDown, type LucideIcon } from 'lucide-react';
+// Les pièces de la page de l'invité : bandeau, rond qui suit le son, vumètre, volume, son d'essai.
+import { useEffect, useRef } from 'react';
+import { ChevronDown, type LucideIcon } from 'lucide-react';
 
 export type Check = 'ok' | 'warn' | 'fail';
 
@@ -25,35 +25,60 @@ export function Top({ show, air, name }: { show: string; air: number | null; nam
   );
 }
 
-/** Une carte du test : son état à droite (rien, bon, moyen ou mauvais, en cours). */
-export function Card({ icon: Icon, title, state, hint, children }: { icon: LucideIcon; title: string; state: Check | 'busy' | null; hint?: string; children: ReactNode }) {
-  return (
-    <section className="g-card" data-state={state ?? 'todo'}>
-      <header>
-        <Icon />
-        <b>{title}</b>
-        <span className="g-sp" />
-        {hint && <span className="g-hint">{hint}</span>}
-        <span className={`g-st ${state ?? ''}`}>{state === 'ok' ? <Tick /> : state === 'warn' || state === 'fail' ? '!' : null}</span>
-      </header>
-      {children}
-    </section>
-  );
-}
-
-export function Pick({ label, value, list, onPick }: { label: string; value: string; list: { id: string; label: string }[]; onPick: (id: string) => void }) {
+/** Le choix d'un appareil : une pastille, et la liste du système par-dessus. */
+export function Pick({ icon: Icon, label, value, list, onPick }: { icon: LucideIcon; label: string; value: string; list: { id: string; label: string }[]; onPick: (id: string) => void }) {
   if (!list.length) return null;
+  const at = list.find((d) => d.id === value) ?? list[0];
   return (
-    <span className="g-sel">
-      <select aria-label={label} value={list.some((d) => d.id === value) ? value : list[0].id} onChange={(e) => onPick(e.target.value)}>
+    <span className="g-pick">
+      <Icon />
+      <span>{at.label}</span>
+      <ChevronDown />
+      <select aria-label={label} value={at.id} onChange={(e) => onPick(e.target.value)}>
         {list.map((d) => (
           <option key={d.id} value={d.id}>
             {d.label}
           </option>
         ))}
       </select>
-      <ChevronDown />
     </span>
+  );
+}
+
+/** Le rond du micro ou du casque : ses cercles s'ouvrent avec le son. */
+export function Orb({ icon: Icon, an, gain = 1, tone }: { icon: LucideIcon; an: AnalyserNode | null; gain?: number; tone: 'ok' | 'accent' | '' }) {
+  const el = useRef<HTMLDivElement>(null);
+  const g = useRef(gain);
+  useEffect(() => {
+    g.current = gain;
+  }, [gain]);
+  useEffect(() => {
+    if (!an) return;
+    let raf = 0;
+    let at = 0;
+    let level = 0;
+    const buf = new Float32Array(an.fftSize);
+    const draw = (now: number) => {
+      const dt = at ? Math.min(0.1, (now - at) / 1000) : 0;
+      at = now;
+      const v = Math.max(0, Math.min(1, (peakDb(an, buf) + 20 * Math.log10(g.current + 1e-6) + 50) / 40));
+      // Il s'ouvre vite et se referme doucement.
+      level += (v - level) * Math.min(1, dt * (v > level ? 20 : 5));
+      el.current?.style.setProperty('--l', level.toFixed(3));
+      raf = requestAnimationFrame(draw);
+    };
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+  }, [an]);
+  return (
+    <div ref={el} className={`g-orb ${tone}`}>
+      <u />
+      <u />
+      <u />
+      <span>
+        <Icon />
+      </span>
+    </div>
   );
 }
 

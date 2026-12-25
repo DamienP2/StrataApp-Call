@@ -1,18 +1,19 @@
-// Le test de l'invité, tel qu'il le fait : tout sur un écran. Rend ce qui est lu de la connexion.
-// `shot(nom)` : une capture à chaque moment.
+// Le test de l'invité, tel qu'il le fait, étape par étape. Rend ce qui est lu de la connexion.
+// `shot(nom)` : une capture à chaque étape.
 exports.passTest = async (p, shot = async () => {}, ms = 40000) => {
-  await p.waitForSelector('.g-test');
   // La fausse source de Chromium donne une image et un bip : caméra et micro se valident seuls.
-  await p.waitForSelector('.g-card:has-text("Caméra")[data-state=ok]', { timeout: 20000 });
-  await p.waitForSelector('.g-card:has-text("Micro")[data-state=ok]', { timeout: 20000 });
-  if (await p.locator('.g-big').isEnabled()) throw new Error('« Rejoindre » actif avant le test du casque');
-  await p.click('.g-play');
+  for (const [k, name] of [['cam', 'camera'], ['mic', 'micro']]) {
+    await p.waitForSelector(`[data-step=${k}] .g-foot .g-big:not([disabled])`, { timeout: 20000 });
+    await shot(name);
+    await p.click('text=Continuer');
+  }
+  await p.waitForSelector('text=/Vous entendez la musique/');
   await p.waitForTimeout(700);
-  await shot('son');
+  await shot('casque');
   await p.click('button:has-text("Oui")');
-  await p.waitForSelector('.g-big:not([disabled])', { timeout: ms });
-  await shot('fini');
-  const net = (await p.locator('.g-net').innerText()).replace(/\n+/g, ' ');
+  await p.waitForSelector('[data-step=net] .g-foot .g-big:not([disabled])', { timeout: ms });
+  await shot('connexion');
+  const net = `${await p.locator('.g-step h1').innerText()} ${await p.locator('.g-net').innerText()}`;
   await p.click('text=Rejoindre');
   return net;
 };

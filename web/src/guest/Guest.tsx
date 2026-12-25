@@ -1,13 +1,21 @@
 // La page de l'invité : sans compte, sans rien installer, pour quelqu'un qui n'est pas technicien.
-// Bienvenue → le test, sur un seul écran (caméra, micro, casque, connexion) → Rejoindre → (Tournez
+// Bienvenue → le test, une chose par écran (caméra, micro, casque, connexion) → Rejoindre → (Tournez
 // votre téléphone) → C'est prêt → le retour en plein écran, avec une barre : micro, caméra, volume
 // du casque, raccrocher. La régie garde la main sur l'équipement.
 import { useEffect, useRef, useState } from 'react';
-import { Headphones, Mic, MicOff, Phone, Play, RefreshCw, Smartphone, Square, Video, VideoOff, Volume2, Wifi } from 'lucide-react';
-import { Card, Pick, Top, Volume, Vu, canVolume, hm, music, peakDb, rate, type Check } from './parts';
+import { Check as Tick, Headphones, Mic, MicOff, Phone, RefreshCw, Smartphone, Video, VideoOff, Volume2, Wifi } from 'lucide-react';
+import { Orb, Pick, Top, Volume, Vu, canVolume, hm, music, peakDb, rate, type Check } from './parts';
 
 type Fmt = '16:9' | '9:16';
 type Test = 'cam' | 'mic' | 'spk' | 'net';
+
+/** Les étapes du test, dans l'ordre. */
+const STEPS = [
+  { k: 'cam', name: 'Caméra', icon: Video },
+  { k: 'mic', name: 'Micro', icon: Mic },
+  { k: 'spk', name: 'Casque', icon: Headphones },
+  { k: 'net', name: 'Connexion', icon: Wifi },
+] as const;
 
 interface Welcome {
   name: string;
@@ -47,7 +55,7 @@ interface Eq {
   ns: boolean;
 }
 
-type Step = 'hello' | 'test' | 'live';
+type Step = 'hello' | Test | 'live';
 
 interface Dev {
   id: string;
@@ -68,11 +76,13 @@ const tab = (() => {
   }
 })();
 
-/** Où il en était : le test, ou en direct s'il avait déjà rejoint (le réseau n'est annoncé qu'à ce moment). */
+const passed = (c?: string) => c === 'ok' || c === 'warn';
+
+/** L'étape où il en était ; en direct s'il avait déjà rejoint (le réseau n'est annoncé qu'à ce moment). */
 function stepOf(kept: Welcome['kept']): Step {
   const t = kept?.tests;
-  const passed = (c?: string) => c === 'ok' || c === 'warn';
-  return t && passed(t.cam) && passed(t.mic) && passed(t.spk) && t.net !== 'todo' ? 'live' : 'test';
+  if (!t) return 'cam';
+  return STEPS.find(({ k }) => (k === 'net' ? t.net === 'todo' : !passed(t[k])))?.k ?? 'live';
 }
 
 /** Ses choix d'écoute, gardés sur son appareil. */
@@ -423,9 +433,9 @@ export function Guest() {
     return () => src.disconnect();
   }, [take]);
 
-  // Le micro : il parle, c'est bon. (Pas pendant le son d'essai, que le micro peut entendre.)
+  // Le micro : il parle, c'est bon.
   useEffect(() => {
-    if (step !== 'test' || !micAn || tone) return;
+    if (step !== 'mic' || !micAn) return;
     const buf = new Float32Array(micAn.fftSize);
     let spoken = 0;
     const timer = setInterval(() => {
@@ -434,11 +444,11 @@ export function Guest() {
     }, 100);
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, micAn, tone]);
+  }, [step, micAn]);
 
   // La caméra : son image arrive, c'est bon.
   useEffect(() => {
-    if (step !== 'test') return;
+    if (step !== 'cam') return;
     const t0 = Date.now();
     const timer = setInterval(() => {
       const t = local.current?.getVideoTracks()[0];
@@ -458,9 +468,10 @@ export function Guest() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step]);
 
-  // Le réseau : mesuré sur le lien lui-même, tant que le test est ouvert.
+  // Le réseau : mesuré sur le lien lui-même, dès le début du test : le résultat attend l'invité.
+  const testing = step !== 'hello' && step !== 'live';
   useEffect(() => {
-    if (step !== 'test') return;
+    if (!testing) return;
     let gone = false;
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const measure = async () => {
@@ -488,7 +499,7 @@ export function Guest() {
       gone = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step]);
+  }, [testing]);
 
   /** Le son d'essai, dans le casque choisi, à son volume. */
   function playTone() {
@@ -516,13 +527,32 @@ export function Guest() {
     setTone(null);
   }
 
+  // Le casque : la musique joue pendant la question. Page rechargée : au premier geste.
+  useEffect(() => {
+    if (step !== 'spk' || !actx.current) return;
+    let gone = false;
+    playTone();
+    void awake(actx.current).then((ok) => {
+      if (ok || gone) return;
+      onTouch(() => {
+        if (gone) return;
+        stopTone();
+        playTone();
+      });
+    });
+    return () => {
+      gone = true;
+      stopTone();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step]);
+
   useEffect(() => {
     listen(toneEl.current, vol, out);
     listen(retVideo.current, vol, out);
   }, [vol, out, step]);
 
   function join() {
-    stopTone();
     // Annoncé en dernier : la régie ne le prend qu'une fois qu'il a rejoint.
     check('net', net?.q === 'ok' ? 'ok' : 'warn');
     setStep('live');
@@ -733,83 +763,128 @@ export function Guest() {
     return (
       <div className="g-page">
         <Top show={w.show} air={w.air} name={w.name} />
-        <div className="g-hello">
-          <h1>Bonjour {first(w.name)}</h1>
-          <p className="g-muted">Caméra, micro, casque : une minute.</p>
-          {error && <p className="g-err">{error}</p>}
-          <button className="g-big primary" onClick={() => void start()}>
-            {w.kept ? 'Reprendre' : 'Commencer'}
-          </button>
+        <div className="g-step">
+          <div className="g-stage-in">
+            <div className="g-hi">
+              <span>
+                <Video />
+              </span>
+              <span>
+                <Mic />
+              </span>
+              <span>
+                <Headphones />
+              </span>
+            </div>
+            <h1>Bonjour {first(w.name)}</h1>
+            {error && <p className="g-err">{error}</p>}
+          </div>
+          <div className="g-foot">
+            <button className="g-big primary" onClick={() => void start()}>
+              {w.kept ? 'Reprendre' : 'Commencer'}
+            </button>
+          </div>
         </div>
         {asking()}
       </div>
     );
   }
 
-  if (step === 'test') {
-    const spk = checks.spk ?? null;
+  if (step !== 'live') {
+    const at = STEPS.findIndex((x) => x.k === step);
+    const next = (to: Step) => (
+      <button className="g-big primary" disabled={!passed(checks[step])} onClick={() => setStep(to)}>
+        Continuer
+      </button>
+    );
+    const title = {
+      cam: checks.cam === 'fail' ? "Pas d'image" : 'Vous vous voyez\u00a0?',
+      mic: 'Dites quelques mots',
+      spk: unheard ? 'Montez le son' : 'Vous entendez la musique\u00a0?',
+      net: !net ? 'Connexion' : net.q === 'ok' ? 'Connexion très bonne' : net.q === 'warn' ? 'Connexion correcte' : 'Connexion faible',
+    }[step];
     return (
       <div className="g-page">
         <Top show={w.show} air={w.air} name={w.name} />
-        <main className="g-test">
-          <div className="g-view">
-            <video ref={selfVideo} autoPlay playsInline muted className={mirror} />
-            {w.phone && devs.cams.length > 1 && (
-              <button className="g-flip" aria-label="Changer de caméra" onClick={flip}>
-                <RefreshCw />
+        <div className="g-step" data-step={step}>
+          <nav className="g-steps">
+            {STEPS.map(({ k, name, icon: Icon }, n) => {
+              const done = k !== step && k !== 'net' && passed(checks[k]);
+              // On peut revenir en arrière, et repartir jusqu'à la première étape pas encore validée.
+              const open = STEPS.slice(0, n).every((x) => passed(checks[x.k]));
+              return (
+                <span key={k}>
+                  {n > 0 && <i className={STEPS[n - 1].k !== step && passed(checks[STEPS[n - 1].k]) ? 'done' : ''} />}
+                  <button className={n === at ? 'on' : done ? 'done' : ''} aria-label={name} aria-current={n === at ? 'step' : undefined} disabled={!open || n === at} onClick={() => setStep(k)}>
+                    {done ? <Tick /> : <Icon />}
+                  </button>
+                </span>
+              );
+            })}
+          </nav>
+          <h1>{title}</h1>
+          <div className="g-stage-in">
+            {/* L'image reste ouverte aux autres étapes : la régie en reçoit une vignette. */}
+            <div className={step === 'cam' ? 'g-view' : 'g-view off'}>
+              <video ref={selfVideo} autoPlay playsInline muted className={mirror} />
+              {step === 'cam' && w.phone && devs.cams.length > 1 && (
+                <button className="g-flip" aria-label="Changer de caméra" onClick={flip}>
+                  <RefreshCw />
+                </button>
+              )}
+            </div>
+            {step === 'cam' && <Pick icon={Video} label="Caméra" value={devs.cam} list={devs.cams} onPick={(id) => pickCam(id)} />}
+            {step === 'mic' && (
+              <>
+                <Orb icon={Mic} an={micAn} tone={passed(checks.mic) ? 'ok' : ''} />
+                <Pick icon={Mic} label="Micro" value={devs.mic} list={devs.mics} onPick={pickMic} />
+              </>
+            )}
+            {step === 'spk' && (
+              <>
+                <Orb icon={Headphones} an={tone} gain={canVolume ? vol : 1} tone="accent" />
+                {canVolume && (
+                  <div className="g-volume">
+                    <Volume value={vol} onChange={changeVol} />
+                  </div>
+                )}
+                {!w.phone && 'setSinkId' in HTMLMediaElement.prototype && <Pick icon={Headphones} label="Casque" value={out || 'default'} list={devs.outs} onPick={pickOut} />}
+              </>
+            )}
+            {step === 'net' && (
+              <>
+                {net ? <div className={`g-res ${net.q}`}>{net.q === 'ok' ? <Tick /> : '!'}</div> : <div className="g-spin" />}
+                <div className="g-net">{net && net.kbps > 0 ? rate(net.kbps, net.rtt) : ' '}</div>
+              </>
+            )}
+          </div>
+          <div className="g-foot">
+            {step === 'cam' && next('mic')}
+            {step === 'mic' && next('spk')}
+            {step === 'spk' && (
+              <div className="g-two">
+                <button className="g-big ghost" onClick={() => setUnheard(true)}>
+                  Non
+                </button>
+                <button
+                  className="g-big primary"
+                  onClick={() => {
+                    check('spk', 'ok');
+                    setUnheard(false);
+                    setStep('net');
+                  }}
+                >
+                  Oui
+                </button>
+              </div>
+            )}
+            {step === 'net' && (
+              <button className="g-big primary" disabled={!net || !passed(checks.cam) || !passed(checks.mic) || !passed(checks.spk)} onClick={join}>
+                Rejoindre
               </button>
             )}
           </div>
-          <aside>
-            <div className="g-cards">
-              <Card icon={Video} title="Caméra" state={checks.cam ?? null}>
-                <Pick label="Caméra" value={devs.cam} list={devs.cams} onPick={(id) => pickCam(id)} />
-              </Card>
-              <Card icon={Mic} title="Micro" state={checks.mic ?? null} hint={checks.mic ? undefined : 'Parlez'}>
-                <Pick label="Micro" value={devs.mic} list={devs.mics} onPick={pickMic} />
-                <Vu an={micAn} />
-              </Card>
-              <Card icon={Headphones} title="Casque" state={spk}>
-                {!w.phone && 'setSinkId' in HTMLMediaElement.prototype && <Pick label="Casque" value={out || 'default'} list={devs.outs} onPick={pickOut} />}
-                <div className="g-row">
-                  <button className="g-ic g-play" aria-label={tone ? 'Arrêter' : 'Écouter'} onClick={() => (tone ? stopTone() : playTone())}>
-                    {tone ? <Square /> : <Play />}
-                  </button>
-                  {canVolume ? <Volume value={vol} onChange={changeVol} /> : <Vu an={tone} />}
-                </div>
-                {canVolume && <Vu an={tone} gain={vol} />}
-                {tone && spk !== 'ok' && (
-                  <div className="g-ask">
-                    <span>{unheard ? 'Montez le son' : 'Entendu ?'}</span>
-                    <span className="g-sp" />
-                    <button onClick={() => setUnheard(true)}>Non</button>
-                    <button
-                      className="primary"
-                      onClick={() => {
-                        check('spk', 'ok');
-                        stopTone();
-                      }}
-                    >
-                      Oui
-                    </button>
-                  </div>
-                )}
-              </Card>
-              <Card icon={Wifi} title="Connexion" state={net ? net.q : 'busy'}>
-                {net && (
-                  <div className="g-net">
-                    <span className="g-netq">{net.q === 'ok' ? 'Très bonne' : net.q === 'warn' ? 'Correcte' : 'Faible'}</span>
-                    <span className="g-sp" />
-                    {net.kbps > 0 && <span className="g-muted">{rate(net.kbps, net.rtt)}</span>}
-                  </div>
-                )}
-              </Card>
-            </div>
-            <button className="g-big primary" disabled={checks.cam !== 'ok' || checks.mic !== 'ok' || spk !== 'ok' || !net} onClick={join}>
-              Rejoindre
-            </button>
-          </aside>
-        </main>
+        </div>
         {asking()}
       </div>
     );
