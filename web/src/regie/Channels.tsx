@@ -3,7 +3,7 @@
 // se relient dans le Routage du Core ; la source d'un retour et de la matrice se choisit aussi ici,
 // c'est le même lien. Les réglages sont dans Réglages › Call : ici, seulement les gestes.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Headphones, Mic, MicOff, PhoneOff, Plus, RadioTower, SlidersHorizontal, Video, VideoOff, Volume2, Wifi } from 'lucide-react';
+import { Hand, Headphones, Mic, MicOff, PhoneOff, Plus, SlidersHorizontal, Video, VideoOff, Volume2, Wifi } from 'lucide-react';
 import { confirmDialog, Dropdown, toast } from '@strata/ui';
 import { api } from './api';
 import { Equipment } from './Equipment';
@@ -478,7 +478,7 @@ function ChannelCard({
         {!drives(me, c.n) && <span className="cl-tag cl-hand">Préparation</span>}
         {c.hand && (
           <span className="cl-tag cl-hand" title="Main">
-            <RadioTower />
+            <Hand />
             {c.hand.name}
           </span>
         )}
