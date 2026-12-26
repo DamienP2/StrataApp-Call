@@ -71,6 +71,23 @@ fn forbid(u: &User, right: &str) -> ApiResult<()> {
     ))
 }
 
+/// Ce canal est-il donné à son poste (Core › Postes) ? 0, l'attente : toujours.
+fn reach(u: &User, n: u8) -> ApiResult<()> {
+    if n == 0 || u.drives(&n.to_string()) {
+        return Ok(());
+    }
+    Err((
+        StatusCode::FORBIDDEN,
+        "Ce poste n'a pas accès à ce canal".into(),
+    ))
+}
+
+/// Le canal où est cet invité est-il donné à son poste ?
+fn reach_guest(app: &App, u: &User, id: &str) -> ApiResult<()> {
+    let n = app.hub.board.lock().unwrap().channel_of(id);
+    reach(u, n.unwrap_or(0))
+}
+
 /// L'état complet que voit la régie.
 pub fn snapshot(app: &App) -> Value {
     let s = app.settings();
@@ -299,6 +316,8 @@ async fn place(
     Json(r): Json<PlaceReq>,
 ) -> ApiResult<Json<Value>> {
     forbid(&me, "call.channels")?;
+    reach(&me, r.ch)?;
+    reach_guest(&app, &me, &r.guest)?;
     let m = app
         .hub
         .board
@@ -343,6 +362,7 @@ async fn channel(
 ) -> ApiResult<Json<Value>> {
     forbid(&me, "call.channels")?;
     let i = channel_no(n)?;
+    reach(&me, n)?;
     {
         let mut b = app.hub.board.lock().unwrap();
         let c = &mut b.channels[i];
@@ -371,6 +391,7 @@ async fn hang_guest(
     if !app.hub.board.lock().unwrap().guests.contains_key(&id) {
         return Err((StatusCode::NOT_FOUND, "Cet invité n'est plus connecté".into()));
     }
+    reach_guest(&app, &me, &id)?;
     crate::signal::hang_up(&app, &id);
     tracing::info!("{} hung up guest {id}", me.display);
     app.changed();
@@ -380,6 +401,7 @@ async fn hang_guest(
 async fn hang(State(app): State<Arc<App>>, me: User, Path(n): Path<u8>) -> ApiResult<Json<Value>> {
     forbid(&me, "call.channels")?;
     channel_no(n)?;
+    reach(&me, n)?;
     let id = app.hub.board.lock().unwrap().hang(n);
     if let Some(id) = &id {
         crate::signal::hang_up(&app, id);
@@ -417,6 +439,7 @@ fn svg(s: String) -> Response {
 async fn preview(State(app): State<Arc<App>>, me: User, Path(n): Path<u8>) -> ApiResult<Response> {
     forbid(&me, "call.access")?;
     channel_no(n)?;
+    reach(&me, n)?;
     if let Some(d) = &app.demo {
         let b = app.hub.board.lock().unwrap();
         let g = b.on(n).cloned();
@@ -439,6 +462,7 @@ async fn return_preview(
 ) -> ApiResult<Response> {
     forbid(&me, "call.access")?;
     channel_no(n)?;
+    reach(&me, n)?;
     if let Some(d) = &app.demo {
         return Ok(svg(d.studio()));
     }
@@ -477,6 +501,12 @@ async fn set_source(
     forbid(&me, "call.channels")?;
     if !crate::strata::is_input(&input) {
         return Err((StatusCode::NOT_FOUND, "Cette entrée n'existe pas".into()));
+    }
+    if !me.takes(&input) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Ce poste n'a pas accès à cette entrée".into(),
+        ));
     }
     tracing::info!("{} gave {:?} to input {input}", me.display, r.source);
     if let Some(d) = &app.demo {
@@ -517,6 +547,7 @@ async fn equipment(
     Json(patch): Json<Value>,
 ) -> ApiResult<Json<Value>> {
     forbid(&me, "call.channels")?;
+    reach_guest(&app, &me, &id)?;
     let eq = {
         let mut b = app.hub.board.lock().unwrap();
         let g = b.guests.get_mut(&id).ok_or((
@@ -560,6 +591,7 @@ async fn device(
     if r.k != "cam" && r.k != "mic" {
         return Err(bad("k"));
     }
+    reach_guest(&app, &me, &id)?;
     {
         let mut b = app.hub.board.lock().unwrap();
         let g = b.guests.get_mut(&id).ok_or((

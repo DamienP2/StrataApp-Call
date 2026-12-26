@@ -651,6 +651,7 @@ async fn on_regie(
             .flatten()
             .filter_map(|x| x.as_u64())
             .map(|x| x as u8)
+            .filter(|n| me.drives(&n.to_string()))
             .collect()
     };
     match v["t"].as_str().unwrap_or_default() {

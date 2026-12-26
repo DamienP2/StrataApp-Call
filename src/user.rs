@@ -21,6 +21,12 @@ pub struct User {
     /// les dit pas (aucun droit propre alors).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rights: Option<Vec<String>>,
+    /// Les entrées et les canaux que son poste peut prendre et commander (`X-Strata-Station-*`,
+    /// Core › Postes) ; None : tout.
+    #[serde(skip)]
+    pub inputs: Option<Vec<String>>,
+    #[serde(skip)]
+    pub outputs: Option<Vec<String>>,
 }
 
 /// Un en-tête encodé en pourcentage.
@@ -43,9 +49,32 @@ fn decode(s: &str) -> String {
 }
 
 impl User {
+    /// Son poste a-t-il accès à cette entrée ?
+    pub fn takes(&self, input: &str) -> bool {
+        self.inputs
+            .as_ref()
+            .is_none_or(|l| l.iter().any(|x| x == input))
+    }
+
+    /// Son poste a-t-il accès à ce canal ?
+    pub fn drives(&self, output: &str) -> bool {
+        self.outputs
+            .as_ref()
+            .is_none_or(|l| l.iter().any(|x| x == output))
+    }
+
     pub fn from_headers(h: &axum::http::HeaderMap) -> Option<User> {
         let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
         let id = get("x-strata-user-id")?;
+        let list = |k: &str| -> Option<Vec<String>> {
+            get(k).filter(|v| v.trim() != "*").map(|v| {
+                v.split(',')
+                    .map(str::trim)
+                    .filter(|x| !x.is_empty())
+                    .map(decode)
+                    .collect()
+            })
+        };
         Some(User {
             id,
             name: decode(&get("x-strata-user").unwrap_or_default()),
@@ -66,6 +95,8 @@ impl User {
                     .map(str::to_string)
                     .collect()
             }),
+            inputs: list("x-strata-station-inputs"),
+            outputs: list("x-strata-station-outputs"),
         })
     }
 

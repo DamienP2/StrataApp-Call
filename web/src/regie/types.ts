@@ -151,6 +151,9 @@ export interface State {
 export interface Me {
   user: { id: string; name: string; display: string; admin: boolean; lang: string; theme: string };
   rights: { access: boolean; channels: boolean; invite: boolean; talk: boolean; off: boolean };
+  /** Les entrées et les canaux de ce poste (Core › Postes) ; null : tout. */
+  inputs: string[] | null;
+  outputs: string[] | null;
   version: string;
   server: string;
   demo: boolean;

@@ -5,9 +5,10 @@ icon = "phone"
 port = 8107
 access = "/strata/access"
 settings = "/strata/settings"
+stations = ["inputs", "outputs"]   # par poste (Core › Postes)
 
 [requires]
-core = ">=0.5.203, <1"
+core = ">=0.5.210, <1"
 
 [run]
 command = "bin/strata-call"

@@ -257,8 +257,11 @@ async fn me(
         "off": can(&me, "call.off"),
     });
     Json(json!({
-        "user": me,
+        "user": &me,
         "rights": rights,
+        // Les entrées et les canaux de son poste (Core › Postes) ; null : tout.
+        "inputs": me.inputs,
+        "outputs": me.outputs,
         "version": env!("CARGO_PKG_VERSION"),
         "server": std::env::var("STRATA_SERVER_NAME").unwrap_or_default(),
         "demo": s.demo.is_some(),

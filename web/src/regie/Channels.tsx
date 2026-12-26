@@ -153,6 +153,9 @@ function drag(id: string, can: boolean) {
   };
 }
 
+/** Une entrée donnée à ce poste (Core › Postes). */
+const takes = (me: Me, input: string) => !me.inputs || me.inputs.includes(input);
+
 export function Channels({ s, me, onInvite }: { s: State; me: Me; onInvite: () => void }) {
   const [tab, setTab] = useState<Tab>('all');
   const [eq, setEq] = useState<string | null>(null);
@@ -173,8 +176,10 @@ export function Channels({ s, me, onInvite }: { s: State; me: Me; onInvite: () =
 
   const testing = s.waiting.filter((g) => !g.ready);
   const ready = s.waiting.filter((g) => g.ready);
-  const onAir = s.channels.filter((c) => c.tally === 'pgm' && c.guest);
-  const shownCh = tab === 'pgm' ? onAir : s.channels;
+  // Les canaux de ce poste.
+  const mine = s.channels.filter((c) => !me.outputs || me.outputs.includes(String(c.n)));
+  const onAir = mine.filter((c) => c.tally === 'pgm' && c.guest);
+  const shownCh = tab === 'pgm' ? onAir : mine;
   const shownWait = tab === 'wait' ? ready : tab === 'test' ? testing : s.waiting;
   const [overQ, dropQ] = useDrop(0, canMove);
   const talkAll = builtin && me.rights.talk;
@@ -186,7 +191,7 @@ export function Channels({ s, me, onInvite }: { s: State; me: Me; onInvite: () =
         {talkAll && (
           <HoldButton
             className="cl-act row"
-            onChange={(on) => setTalk(on ? new Set(s.channels.filter((c) => c.guest).map((c) => c.n)) : new Set())}
+            onChange={(on) => setTalk(on ? new Set(mine.filter((c) => c.guest).map((c) => c.n)) : new Set())}
           >
             <Headphones size={17} />
             Parler à tous
@@ -195,7 +200,7 @@ export function Channels({ s, me, onInvite }: { s: State; me: Me; onInvite: () =
         {!builtin && mx && (
           <div className="cl-mx">
             <span className="cl-l">Matrice</span>
-            <Dropdown className="cl-drop" title="Matrice" value={mx.mxKey} options={choices(sources.sound, 'Aucune', mx.mxKey, mx.mx)} disabled={!canMove} onChange={(v) => link('mx', v)} />
+            <Dropdown className="cl-drop" title="Matrice" value={mx.mxKey} options={choices(sources.sound, 'Aucune', mx.mxKey, mx.mx)} disabled={!canMove || !takes(me, 'mx')} onChange={(v) => link('mx', v)} />
           </div>
         )}
         <span className="cl-sp" />
@@ -282,7 +287,7 @@ export function Channels({ s, me, onInvite }: { s: State; me: Me; onInvite: () =
       </div>
       <div className="cl-tabs">
         <button type="button" className={tab === 'all' ? 'on' : ''} onClick={() => setTab('all')}>
-          Canaux <small>{s.channels.filter((c) => c.guest).length}/4</small>
+          Canaux <small>{mine.filter((c) => c.guest).length}/{mine.length}</small>
         </button>
         <button type="button" className={tab === 'pgm' ? 'on' : ''} onClick={() => setTab('pgm')}>
           À l'antenne <small>{onAir.length}</small>
@@ -524,11 +529,11 @@ function ChannelCard({
           </div>
           <div className="cl-line">
             <span className="cl-l">Image</span>
-            <Dropdown className="cl-drop" title="Image du retour" value={c.retKey} options={choices(sources.picture, 'Aucun', c.retKey, c.ret)} disabled={!can} onChange={(v) => link(String(c.n), v)} />
+            <Dropdown className="cl-drop" title="Image du retour" value={c.retKey} options={choices(sources.picture, 'Aucun', c.retKey, c.ret)} disabled={!can || !takes(me, String(c.n))} onChange={(v) => link(String(c.n), v)} />
           </div>
           <div className="cl-line">
             <span className="cl-l">Son</span>
-            <Dropdown className="cl-drop" title="Son du retour" value={c.soundKey} options={choices(sources.sound, 'Intégré', c.soundKey, c.retAudio)} disabled={!can} onChange={(v) => link(`a${c.n}`, v)} />
+            <Dropdown className="cl-drop" title="Son du retour" value={c.soundKey} options={choices(sources.sound, 'Intégré', c.soundKey, c.retAudio)} disabled={!can || !takes(me, `a${c.n}`)} onChange={(v) => link(`a${c.n}`, v)} />
           </div>
           {builtin && g && (
             <div className="cl-acts">

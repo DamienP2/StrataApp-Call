@@ -39,6 +39,9 @@ export function App() {
         connect();
       })
       .catch(() => setTimeout(() => location.reload(), 3000));
+    // Ses droits et les accès du poste ont pu changer.
+    const id = setInterval(() => void api<Me>('GET', '/api/me').then(setMe, () => undefined), 30_000);
+    return () => clearInterval(id);
   }, []);
   if (!me) return null;
   return <Main me={me} />;
