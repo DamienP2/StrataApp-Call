@@ -86,11 +86,11 @@ pub fn channels(app: &App) -> Value {
                 .into_iter()
                 .collect();
             json!({ "id": channel_id(n), "name": format!("Call {n}"), "many": false, "outputs": before, "flow": channel_flow(n),
-                "active": busy[n as usize - 1] })
+                "active": busy[n as usize - 1], "group": n.to_string() })
         })
         .collect();
     if !s.builtin() {
-        l.push(json!({ "id": MATRIX, "name": "Matrice", "many": false }));
+        l.push(json!({ "id": MATRIX, "name": "Matrice", "many": false, "group": MATRIX }));
     }
     json!({ "channels": l })
 }

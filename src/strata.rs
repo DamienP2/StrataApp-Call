@@ -27,7 +27,7 @@ pub fn routes() -> Router<Arc<App>> {
 }
 
 /// Les entrées, routées par le Core (Routage) : le retour de chaque canal, son image (`<n>`) et
-/// son son (`a<n>` ; aucune source : le son de l'image) ; en mode Matrice, la matrice (`mx` :
+/// son son, « Call n N-1 » (`a<n>` ; aucune source : le son de l'image) ; en mode Matrice, la matrice (`mx` :
 /// chaque canal y entend sa voie).
 async fn inputs(
     State(app): State<Arc<App>>,
@@ -47,22 +47,21 @@ async fn inputs(
     .await?;
     let s = app.settings();
     let b = app.hub.board.lock().unwrap().clone();
-    let sound = if fr { "son" } else { "sound" };
     let mut l: Vec<Value> = Vec::new();
     for n in 1..=CHANNELS as u8 {
         let c = s.channel(n);
         let busy = b.on(n).is_some();
         l.push(
             json!({ "id": n.to_string(), "name": format!("Call {n}"), "source": c.ret_video,
-            "kinds": ["video"], "busy": busy }),
+            "kinds": ["video"], "busy": busy, "group": n.to_string() }),
         );
-        l.push(json!({ "id": format!("a{n}"), "name": format!("Call {n} · {sound}"),
-            "source": crate::engine::sound_source(&sources, &c.ret_audio), "kinds": ["audio"], "busy": busy }));
+        l.push(json!({ "id": format!("a{n}"), "name": format!("Call {n} N-1"),
+            "source": crate::engine::sound_source(&sources, &c.ret_audio), "kinds": ["audio"], "busy": busy, "group": n.to_string() }));
     }
     if !s.builtin() {
         let busy = (1..=CHANNELS as u8).any(|n| b.on(n).is_some());
         l.push(json!({ "id": MATRIX, "name": if fr { "Matrice" } else { "Matrix" },
-            "source": crate::engine::sound_source(&sources, &s.matrix_in), "kinds": ["audio"], "busy": busy }));
+            "source": crate::engine::sound_source(&sources, &s.matrix_in), "kinds": ["audio"], "busy": busy, "group": MATRIX }));
     }
     Ok(Json(json!({ "inputs": l })))
 }

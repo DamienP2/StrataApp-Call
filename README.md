@@ -13,7 +13,7 @@ installer). Plugin du Core (port 8107), ouvert depuis Strata Core.
   aussi sur la page Canaux (c'est le même lien). Les sorties :
   chaque canal (« Call 1…4 » : l'image et le micro de l'invité) et, en mode Matrice, « Matrice »
   (le micro de chaque invité sur sa voie, vers un flux ST 2110 son). Les entrées : par canal
-  « Call n » et « Call n · son » (le retour) et, en mode Matrice, « Matrice ».
+  « Call n » et « Call n N-1 » (le retour) et, en mode Matrice, « Matrice ».
 - **Retour** : par canal, une source vidéo et un son (aucune source : le son de l'image ; sinon
   une source séparée, un N-1), plus l'intercom par-dessus.
 - **Intercom** : « Matrice » (l'entrée et la sortie « Matrice » vont à la matrice d'ordres, chaque
