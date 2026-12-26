@@ -36,9 +36,14 @@ const ok = (c, m) => {
   const ids = ins.inputs.map((i) => i.id);
   ok(['1', 'a1', '4', 'a4'].every((i) => ids.includes(i)), `entrées : ${ids.join(', ')}`);
   // Le Routage : l'image, le N-1 et la sortie d'un canal vont ensemble (Core ≥ 0.5.204).
-  const card = (await core('GET', '/api/flows/graph')).nodes.find((n) => n.id === 'p:call');
+  // Le Core relit les canaux toutes les 10 s : au démarrage de Call, il ne les a pas encore.
+  let card, own;
+  for (let i = 0; i < 15 && !own; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 1000));
+    card = (await core('GET', '/api/flows/graph')).nodes.find((n) => n.id === 'p:call');
+    own = card.outputs.find((x) => x.kind === 'channel' && x.name === 'Call 1');
+  }
   const of = (l, id) => `${l.find((x) => x.id === id)?.name}/${l.find((x) => x.id === id)?.group}`;
-  const own = card.outputs.find((x) => x.kind === 'channel' && x.name === 'Call 1');
   ok(of(card.inputs, '1') === 'Call 1/1' && of(card.inputs, 'a1') === 'Call 1 N-1/1' && own?.group === '1', `groupe du canal 1 : ${of(card.inputs, '1')}, ${of(card.inputs, 'a1')}, sortie ${own?.group}`);
   const src = ins.sources.find((x) => x.label === SOURCE && x.video);
   ok(!!src, `source ${SOURCE}`);
