@@ -6,9 +6,10 @@ port = 8107
 access = "/strata/access"
 settings = "/strata/settings"
 stations = ["inputs", "outputs"]   # par poste (Core › Postes)
+prep = ["outputs"]                 # préparer et passer à l'antenne : deux droits
 
 [requires]
-core = ">=0.5.210, <1"
+core = ">=0.5.213, <1"
 
 [run]
 command = "bin/strata-call"

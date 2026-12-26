@@ -299,9 +299,9 @@ async fn guest_session(
         }
         (
             kept,
-            b.guests.get(&inv.id).map(|g| {
-                json!({ "tests": g.tests, "eq": g.eq, "cam": g.cam, "mic": g.mic })
-            }),
+            b.guests
+                .get(&inv.id)
+                .map(|g| json!({ "tests": g.tests, "eq": g.eq, "cam": g.cam, "mic": g.mic })),
         )
     };
     // Le relais : des identifiants pour 12 h, liés à cette invitation.
@@ -375,11 +375,7 @@ async fn guest_session(
     }
     if end == "closed" {
         // Ni parti ni raccroché : sa place l'attend.
-        app.hub
-            .board
-            .lock()
-            .unwrap()
-            .leave_open(&inv.id, now_ms());
+        app.hub.board.lock().unwrap().leave_open(&inv.id, now_ms());
         tracing::info!("guest {} lost, place kept", inv.name);
     } else {
         gone(&app, &inv.id);
@@ -417,7 +413,10 @@ pub fn sweep(app: &Arc<App>) {
     let now = now_ms();
     let away: Vec<String> = {
         let b = app.hub.board.lock().unwrap();
-        let old = |g: &&Guest| g.away.is_some_and(|t| now.saturating_sub(t) > AWAY_AFTER_CLOSE_MS);
+        let old = |g: &&Guest| {
+            g.away
+                .is_some_and(|t| now.saturating_sub(t) > AWAY_AFTER_CLOSE_MS)
+        };
         b.guests
             .values()
             .filter(old)
@@ -466,11 +465,7 @@ async fn on_guest(
             };
             let p = Arc::new(rtc::peer(profile, &net(app, true), app.hub.events_of(id).0).await?);
             let sdp = p.offer().await?;
-            app.media
-                .peers
-                .lock()
-                .unwrap()
-                .insert(id.to_string(), p);
+            app.media.peers.lock().unwrap().insert(id.to_string(), p);
             return Ok(Some(json!({ "t": "offer", "sdp": sdp })));
         }
         "answer" => {
@@ -645,24 +640,24 @@ async fn on_regie(
     otx: &mpsc::UnboundedSender<String>,
     jetx: &mpsc::UnboundedSender<Event>,
 ) {
-    let set = |k: &str| -> BTreeSet<u8> {
+    let set = |k: &str, ok: fn(&User, &str) -> bool| -> BTreeSet<u8> {
         v[k].as_array()
             .into_iter()
             .flatten()
             .filter_map(|x| x.as_u64())
             .map(|x| x as u8)
-            .filter(|n| me.drives(&n.to_string()))
+            .filter(|n| ok(me, &n.to_string()))
             .collect()
     };
     match v["t"].as_str().unwrap_or_default() {
         "intercom" => {
             let talk = if can(me, "call.talk") {
-                set("talk")
+                set("talk", User::drives)
             } else {
                 BTreeSet::new()
             };
             let before = op.talking();
-            op.set(talk.clone(), set("listen"));
+            op.set(talk.clone(), set("listen", User::sees));
             if app.demo.is_some() && app.settings().builtin() {
                 // En démo, pas de moteur du son : qui parle à qui suit les boutons.
                 let ops = app.hub.ops();

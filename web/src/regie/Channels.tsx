@@ -3,7 +3,7 @@
 // se relient dans le Routage du Core ; la source d'un retour et de la matrice se choisit aussi ici,
 // c'est le même lien. Les réglages sont dans Réglages › Call : ici, seulement les gestes.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Headphones, Mic, MicOff, PhoneOff, Plus, SlidersHorizontal, Video, VideoOff, Volume2, Wifi } from 'lucide-react';
+import { Headphones, Mic, MicOff, PhoneOff, Plus, RadioTower, SlidersHorizontal, Video, VideoOff, Volume2, Wifi } from 'lucide-react';
 import { confirmDialog, Dropdown, toast } from '@strata/ui';
 import { api } from './api';
 import { Equipment } from './Equipment';
@@ -155,6 +155,14 @@ function drag(id: string, can: boolean) {
 
 /** Une entrée donnée à ce poste (Core › Postes). */
 const takes = (me: Me, input: string) => !me.inputs || me.inputs.includes(input);
+/** Un canal dont ce poste a l'antenne. */
+const drives = (me: Me, n: number) => !me.outputs || me.outputs.includes(String(n));
+/** Un canal montré à ce poste : il en a l'antenne, ou le prépare. */
+const sees = (me: Me, n: number) => drives(me, n) || !me.prep || me.prep.includes(String(n));
+/** La main est à un autre poste. */
+const held = (me: Me, c: Channel) => !!c.hand && c.hand.id !== me.hand;
+/** Commander l'antenne d'un canal. */
+const commands = (me: Me, c: Channel) => me.rights.channels && drives(me, c.n) && !held(me, c);
 
 export function Channels({ s, me, onInvite }: { s: State; me: Me; onInvite: () => void }) {
   const [tab, setTab] = useState<Tab>('all');
@@ -177,12 +185,13 @@ export function Channels({ s, me, onInvite }: { s: State; me: Me; onInvite: () =
   const testing = s.waiting.filter((g) => !g.ready);
   const ready = s.waiting.filter((g) => g.ready);
   // Les canaux de ce poste.
-  const mine = s.channels.filter((c) => !me.outputs || me.outputs.includes(String(c.n)));
+  const mine = s.channels.filter((c) => sees(me, c.n));
   const onAir = mine.filter((c) => c.tally === 'pgm' && c.guest);
   const shownCh = tab === 'pgm' ? onAir : mine;
   const shownWait = tab === 'wait' ? ready : tab === 'test' ? testing : s.waiting;
   const [overQ, dropQ] = useDrop(0, canMove);
-  const talkAll = builtin && me.rights.talk;
+  const talks = mine.filter((c) => drives(me, c.n));
+  const talkAll = builtin && me.rights.talk && talks.length > 0;
   const eqGuest = eq ? [...s.channels.map((c) => c.guest), ...s.waiting].find((g) => g?.id === eq) ?? null : null;
 
   return (
@@ -191,7 +200,7 @@ export function Channels({ s, me, onInvite }: { s: State; me: Me; onInvite: () =
         {talkAll && (
           <HoldButton
             className="cl-act row"
-            onChange={(on) => setTalk(on ? new Set(mine.filter((c) => c.guest).map((c) => c.n)) : new Set())}
+            onChange={(on) => setTalk(on ? new Set(talks.filter((c) => c.guest).map((c) => c.n)) : new Set())}
           >
             <Headphones size={17} />
             Parler à tous
@@ -449,9 +458,11 @@ function ChannelCard({
   onListen: () => void;
   onEquipment: () => void;
 }) {
-  const [over, dropProps] = useDrop(c.n, me.rights.channels);
   const g = c.guest;
-  const can = me.rights.channels;
+  // L'antenne du canal ; ses réglages, tant qu'il est libre, se préparent aussi.
+  const can = commands(me, c);
+  const [over, dropProps] = useDrop(c.n, can);
+  const set = g ? can : me.rights.channels;
   const patch = (b: Record<string, unknown>) => void api('POST', `/api/channels/${c.n}`, b).catch((e: Error) => toast(e.message, 'error'));
   const fluid = g ? fluidLine(c.fluidity) : '';
   return (
@@ -464,7 +475,19 @@ function ChannelCard({
         {g && <span className="cl-muted cl-small cl-ell">{g.device}</span>}
         <Tally t={c.tally} />
         <span className="cl-sp" />
-        <Seg<Fmt> value={c.fmt} options={['16:9', '9:16']} disabled={!can} onChange={(f) => patch({ fmt: f })} />
+        {!drives(me, c.n) && <span className="cl-tag cl-hand">Préparation</span>}
+        {c.hand && (
+          <span className="cl-tag cl-hand" title="Main">
+            <RadioTower />
+            {c.hand.name}
+          </span>
+        )}
+        {held(me, c) && drives(me, c.n) && me.rights.channels && (
+          <button type="button" className="st-btn cl-take" onClick={() => void api('POST', `/api/channels/${c.n}/hand`).catch((e: Error) => toast(e.message, 'error'))}>
+            Prendre la main
+          </button>
+        )}
+        <Seg<Fmt> value={c.fmt} options={['16:9', '9:16']} disabled={!set} onChange={(f) => patch({ fmt: f })} />
         {g && can && (
           <>
             <button type="button" className="cl-ib" title="Équipement" onClick={onEquipment}>
@@ -529,15 +552,15 @@ function ChannelCard({
           </div>
           <div className="cl-line">
             <span className="cl-l">Image</span>
-            <Dropdown className="cl-drop" title="Image du retour" value={c.retKey} options={choices(sources.picture, 'Aucun', c.retKey, c.ret)} disabled={!can || !takes(me, String(c.n))} onChange={(v) => link(String(c.n), v)} />
+            <Dropdown className="cl-drop" title="Image du retour" value={c.retKey} options={choices(sources.picture, 'Aucun', c.retKey, c.ret)} disabled={!set || !takes(me, String(c.n))} onChange={(v) => link(String(c.n), v)} />
           </div>
           <div className="cl-line">
             <span className="cl-l">Son</span>
-            <Dropdown className="cl-drop" title="Son du retour" value={c.soundKey} options={choices(sources.sound, 'Intégré', c.soundKey, c.retAudio)} disabled={!can || !takes(me, `a${c.n}`)} onChange={(v) => link(`a${c.n}`, v)} />
+            <Dropdown className="cl-drop" title="Son du retour" value={c.soundKey} options={choices(sources.sound, 'Intégré', c.soundKey, c.retAudio)} disabled={!set || !takes(me, `a${c.n}`)} onChange={(v) => link(`a${c.n}`, v)} />
           </div>
           {builtin && g && (
             <div className="cl-acts">
-              {me.rights.talk ? (
+              {me.rights.talk && drives(me, c.n) ? (
                 <HoldButton className="cl-act" active={talking} onChange={onTalk}>
                   <Headphones />
                   Parler

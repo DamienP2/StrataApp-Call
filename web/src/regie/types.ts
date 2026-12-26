@@ -54,7 +54,14 @@ export interface Guest {
   snap: boolean;
 }
 
+/** Le poste qui commande un canal. */
+export interface Hand {
+  id: string;
+  name: string;
+}
+
 export interface Channel {
+  hand: Hand | null;
   n: number;
   guest: Guest | null;
   fmt: Fmt;
@@ -154,6 +161,10 @@ export interface Me {
   /** Les entrées et les canaux de ce poste (Core › Postes) ; null : tout. */
   inputs: string[] | null;
   outputs: string[] | null;
+  /** Les canaux qu'il prépare ; null : tous. */
+  prep: string[] | null;
+  /** Ce poste, pour savoir s'il a la main. */
+  hand: string | null;
   version: string;
   server: string;
   demo: boolean;

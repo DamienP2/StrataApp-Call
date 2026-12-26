@@ -13,6 +13,7 @@ mod demo;
 mod engine;
 mod ext;
 mod guard;
+mod hands;
 mod hub;
 mod image;
 mod invites;
@@ -77,6 +78,8 @@ pub struct App {
     pub fluidity: engine::Meters,
     pub off: off::Off,
     pub outputs: outputs::Outputs,
+    /// Le poste qui commande chaque canal.
+    pub hands: hands::Hands,
     pub demo: Option<Arc<demo::Demo>>,
     pub guard: guard::Guard,
     pub turn: Arc<turn::Turn>,
@@ -252,7 +255,7 @@ async fn me(
     let rights = json!({
         "access": s.access(&me),
         "channels": can(&me, "call.channels"),
-        "invite": can(&me, "call.invite"),
+        "invite": can(&me, "call.invite") && me.prepares(None),
         "talk": can(&me, "call.talk"),
         "off": can(&me, "call.off"),
     });
@@ -262,6 +265,8 @@ async fn me(
         // Les entrées et les canaux de son poste (Core › Postes) ; null : tout.
         "inputs": me.inputs,
         "outputs": me.outputs,
+        "prep": me.prep,
+        "hand": hands::Hand::of(&me).map(|h| h.id),
         "version": env!("CARGO_PKG_VERSION"),
         "server": std::env::var("STRATA_SERVER_NAME").unwrap_or_default(),
         "demo": s.demo.is_some(),
@@ -332,6 +337,7 @@ async fn main() {
             pictures: Arc::new(pictures::Pictures::new()),
             fluidity: engine::Meters::default(),
             off: off::Off::default(),
+            hands: hands::Hands::default(),
             outputs: outputs::Outputs::default(),
             demo: demo.clone(),
             guard: guard::Guard::new(Some(data_dir.join("connections.jsonl"))),

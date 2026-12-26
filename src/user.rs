@@ -27,6 +27,12 @@ pub struct User {
     pub inputs: Option<Vec<String>>,
     #[serde(skip)]
     pub outputs: Option<Vec<String>>,
+    /// Les canaux qu'il peut préparer (`X-Strata-Station-Prep-Outputs`) ; None : tous.
+    #[serde(skip)]
+    pub prep: Option<Vec<String>>,
+    /// Son poste (Core › Postes) : l'identifiant (`open` : non déclaré), le nom.
+    #[serde(skip)]
+    pub station: Option<(String, String)>,
 }
 
 /// Un en-tête encodé en pourcentage.
@@ -56,7 +62,19 @@ impl User {
             .is_none_or(|l| l.iter().any(|x| x == input))
     }
 
-    /// Son poste a-t-il accès à ce canal ?
+    /// Son poste prépare-t-il ce canal (None : l'un au moins) ?
+    pub fn prepares(&self, output: Option<&str>) -> bool {
+        self.prep
+            .as_ref()
+            .is_none_or(|l| output.map_or(!l.is_empty(), |o| l.iter().any(|x| x == o)))
+    }
+
+    /// Voit-il ce canal : il y a l'antenne, ou le prépare.
+    pub fn sees(&self, output: &str) -> bool {
+        self.drives(output) || self.prepares(Some(output))
+    }
+
+    /// Son poste a-t-il l'antenne de ce canal ?
     pub fn drives(&self, output: &str) -> bool {
         self.outputs
             .as_ref()
@@ -97,6 +115,15 @@ impl User {
             }),
             inputs: list("x-strata-station-inputs"),
             outputs: list("x-strata-station-outputs"),
+            prep: list("x-strata-station-prep-outputs"),
+            station: get("x-strata-station")
+                .filter(|v| !v.trim().is_empty())
+                .map(|id| {
+                    (
+                        id,
+                        decode(&get("x-strata-station-name").unwrap_or_default()),
+                    )
+                }),
         })
     }
 
@@ -161,6 +188,18 @@ mod tests {
         assert!(u.can("call.invite"));
         assert!(!u.can("call.off"));
         assert_eq!(decode("100%"), "100%");
+        // Deux droits par canal : l'antenne du 1, la préparation du 2.
+        assert!(u.prepares(None) && u.sees("1") && u.station.is_none());
+        h.insert("x-strata-station", "s1".parse().unwrap());
+        h.insert("x-strata-station-name", "Poste%201".parse().unwrap());
+        h.insert("x-strata-station-outputs", "1".parse().unwrap());
+        h.insert("x-strata-station-prep-outputs", "2".parse().unwrap());
+        let u = User::from_headers(&h).unwrap();
+        assert!(u.drives("1") && !u.drives("2") && u.sees("2") && !u.sees("3"));
+        assert!(u.prepares(Some("2")) && !u.prepares(Some("1")) && u.prepares(None));
+        assert_eq!(u.station, Some(("s1".into(), "Poste 1".into())));
+        h.insert("x-strata-station-prep-outputs", "".parse().unwrap());
+        assert!(!User::from_headers(&h).unwrap().prepares(None));
         h.insert("x-strata-admin", "1".parse().unwrap());
         assert!(User::from_headers(&h).unwrap().can("call.off"));
     }

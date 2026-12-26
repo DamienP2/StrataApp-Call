@@ -35,6 +35,20 @@ installer). Plugin du Core (port 8107), ouvert depuis Strata Core.
 Tous les réglages (intercom, côté public, certificat, ports, relais, e-mail, qualités) sont dans
 le Core, Réglages › Call ; les flux, dans son Routage. L'interface du plugin ne garde que les gestes.
 
+## Postes de travail
+
+Le Core donne, poste par poste (*Exploitation › Postes*), deux droits par canal :
+
+- **Antenne** (`X-Strata-Station-Outputs`) : placer un invité, raccrocher, son équipement, le gain, le
+  format, couper, son retour, lui parler ;
+- **Préparation** (`X-Strata-Station-Prep-Outputs`) : les invitations, les invités en attente et en
+  test, et les réglages d'un canal tant qu'il est libre.
+
+Un canal sans l'un ni l'autre ne se montre pas. **La main** : un seul poste commande un canal à la
+fois, le premier qui y agit ; son nom se montre sur le canal. Un autre poste clique *Prendre la
+main* : rien ne change à l'antenne. Elle s'oublie au redémarrage de Call. Le tally, MOS et les invités
+placés d'office n'y sont pas soumis.
+
 ## Déploiement (DMZ)
 
 Deux écouteurs : l'interne (`STRATA_APP_BIND`, régie et Core) et le public (invités seulement :

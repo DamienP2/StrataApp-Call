@@ -16,6 +16,7 @@ use tower::ServiceExt;
 
 use crate::{
     blocking, can,
+    hands::Hand,
     model::{self, now_ms, Fmt, Invite, Kind, Tally, CHANNELS, GAIN_MAX, GAIN_MIN},
     user::User,
     ApiResult, App,
@@ -28,6 +29,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/guests/{id}/hang", post(hang_guest))
         .route("/api/channels/{n}", post(channel))
         .route("/api/channels/{n}/hang", post(hang))
+        .route("/api/channels/{n}/hand", post(take_hand))
         .route("/api/channels/{n}/preview", get(preview))
         .route("/api/channels/{n}/return", get(return_preview))
         .route("/api/sources", get(sources))
@@ -71,21 +73,77 @@ fn forbid(u: &User, right: &str) -> ApiResult<()> {
     ))
 }
 
-/// Ce canal est-il donné à son poste (Core › Postes) ? 0, l'attente : toujours.
-fn reach(u: &User, n: u8) -> ApiResult<()> {
-    if n == 0 || u.drives(&n.to_string()) {
-        return Ok(());
-    }
-    Err((
-        StatusCode::FORBIDDEN,
-        "Ce poste n'a pas accès à ce canal".into(),
-    ))
+const NO_CHANNEL: &str = "Ce poste n'a pas accès à ce canal";
+
+fn no(m: &str) -> ApiResult<()> {
+    Err((StatusCode::FORBIDDEN, m.into()))
 }
 
-/// Le canal où est cet invité est-il donné à son poste ?
+/// Ce canal est-il montré à son poste (Core › Postes) ?
+fn see(u: &User, n: u8) -> ApiResult<()> {
+    if u.sees(&n.to_string()) {
+        return Ok(());
+    }
+    no(NO_CHANNEL)
+}
+
+/// Une commande d'antenne sur ce canal : son poste y a droit, et la main (libre, il la prend).
+fn on_air(app: &App, u: &User, n: u8) -> ApiResult<()> {
+    if !u.drives(&n.to_string()) {
+        return no(NO_CHANNEL);
+    }
+    match app.hands.claim(n, Hand::of(u)) {
+        Ok(()) => Ok(()),
+        Err(h) => Err((StatusCode::CONFLICT, format!("Main : {}", h.name))),
+    }
+}
+
+/// Ce qui prépare les invités (l'attente, les invitations) : un canal au moins à son poste.
+fn prepare(u: &User) -> ApiResult<()> {
+    if u.prepares(None) {
+        return Ok(());
+    }
+    no("Ce poste ne prépare aucun canal")
+}
+
+/// Les réglages d'un canal : occupé, c'est de l'antenne ; libre, de la préparation aussi.
+fn settle(app: &App, u: &User, n: u8) -> ApiResult<()> {
+    if app.hub.board.lock().unwrap().on(n).is_some() {
+        return on_air(app, u, n);
+    }
+    see(u, n)
+}
+
+/// Les commandes d'un invité : sur un canal, celles de ce canal ; en attente, la préparation (ou
+/// l'antenne d'un canal, pour qui va le placer).
 fn reach_guest(app: &App, u: &User, id: &str) -> ApiResult<()> {
     let n = app.hub.board.lock().unwrap().channel_of(id);
-    reach(u, n.unwrap_or(0))
+    match n {
+        Some(n) if n > 0 => on_air(app, u, n),
+        _ if u.outputs.as_ref().is_none_or(|l| !l.is_empty()) => Ok(()),
+        _ => prepare(u),
+    }
+}
+
+/// « Prendre la main » sur un canal : rien ne change à l'antenne.
+async fn take_hand(
+    State(app): State<Arc<App>>,
+    me: User,
+    Path(n): Path<u8>,
+) -> ApiResult<Json<Value>> {
+    forbid(&me, "call.channels")?;
+    channel_no(n)?;
+    if !me.drives(&n.to_string()) {
+        no(NO_CHANNEL)?;
+    }
+    if let Some(who) = Hand::of(&me) {
+        let name = who.name.clone();
+        if let Some(old) = app.hands.take(n, who) {
+            tracing::info!("channel {n}: {name} takes over from {}", old.name);
+        }
+    }
+    app.changed();
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// L'état complet que voit la régie.
@@ -169,6 +227,7 @@ pub fn snapshot(app: &App) -> Value {
                 "output": crate::outputs::label(app, n),
                 "ret": ret, "retAudio": ret_audio, "mx": mx,
                 "retKey": ret_key, "soundKey": sound_key, "mxKey": mx_key,
+                "hand": app.hands.on(n),
                 "awaited": b.awaited(n).map(|g| g.name.clone()),
                 "live": app.demo.is_some() || app.media.feed(n).is_some_and(|f| f.live()),
                 "retLive": if app.demo.is_some() || !on { ret.is_some() } else { app.media.return_live(n) },
@@ -316,8 +375,10 @@ async fn place(
     Json(r): Json<PlaceReq>,
 ) -> ApiResult<Json<Value>> {
     forbid(&me, "call.channels")?;
-    reach(&me, r.ch)?;
-    reach_guest(&app, &me, &r.guest)?;
+    let from = app.hub.board.lock().unwrap().channel_of(&r.guest);
+    for n in [Some(r.ch), from].into_iter().flatten().filter(|n| *n > 0) {
+        on_air(&app, &me, n)?;
+    }
     let m = app
         .hub
         .board
@@ -362,7 +423,7 @@ async fn channel(
 ) -> ApiResult<Json<Value>> {
     forbid(&me, "call.channels")?;
     let i = channel_no(n)?;
-    reach(&me, n)?;
+    settle(&app, &me, n)?;
     {
         let mut b = app.hub.board.lock().unwrap();
         let c = &mut b.channels[i];
@@ -389,7 +450,10 @@ async fn hang_guest(
 ) -> ApiResult<Json<Value>> {
     forbid(&me, "call.channels")?;
     if !app.hub.board.lock().unwrap().guests.contains_key(&id) {
-        return Err((StatusCode::NOT_FOUND, "Cet invité n'est plus connecté".into()));
+        return Err((
+            StatusCode::NOT_FOUND,
+            "Cet invité n'est plus connecté".into(),
+        ));
     }
     reach_guest(&app, &me, &id)?;
     crate::signal::hang_up(&app, &id);
@@ -401,7 +465,7 @@ async fn hang_guest(
 async fn hang(State(app): State<Arc<App>>, me: User, Path(n): Path<u8>) -> ApiResult<Json<Value>> {
     forbid(&me, "call.channels")?;
     channel_no(n)?;
-    reach(&me, n)?;
+    on_air(&app, &me, n)?;
     let id = app.hub.board.lock().unwrap().hang(n);
     if let Some(id) = &id {
         crate::signal::hang_up(&app, id);
@@ -439,7 +503,7 @@ fn svg(s: String) -> Response {
 async fn preview(State(app): State<Arc<App>>, me: User, Path(n): Path<u8>) -> ApiResult<Response> {
     forbid(&me, "call.access")?;
     channel_no(n)?;
-    reach(&me, n)?;
+    see(&me, n)?;
     if let Some(d) = &app.demo {
         let b = app.hub.board.lock().unwrap();
         let g = b.on(n).cloned();
@@ -462,7 +526,7 @@ async fn return_preview(
 ) -> ApiResult<Response> {
     forbid(&me, "call.access")?;
     channel_no(n)?;
-    reach(&me, n)?;
+    see(&me, n)?;
     if let Some(d) = &app.demo {
         return Ok(svg(d.studio()));
     }
@@ -507,6 +571,14 @@ async fn set_source(
             StatusCode::FORBIDDEN,
             "Ce poste n'a pas accès à cette entrée".into(),
         ));
+    }
+    // La matrice sert à tous les canaux ; un retour, au sien.
+    match input.trim_start_matches('a').parse::<u8>() {
+        Ok(n) => settle(&app, &me, n)?,
+        Err(_) => (1..=CHANNELS as u8)
+            .any(|n| me.sees(&n.to_string()))
+            .then_some(())
+            .map_or_else(|| no(NO_CHANNEL), Ok)?,
     }
     tracing::info!("{} gave {:?} to input {input}", me.display, r.source);
     if let Some(d) = &app.demo {
@@ -630,6 +702,7 @@ async fn invite(
     Json(r): Json<crate::invites::Req>,
 ) -> ApiResult<Json<Value>> {
     forbid(&me, "call.invite")?;
+    prepare(&me)?;
     if r.kind == Some(Kind::Off) {
         forbid(&me, "call.off")?;
     }
@@ -644,6 +717,7 @@ async fn reinvite(
     Json(r): Json<crate::invites::Req>,
 ) -> ApiResult<Json<Value>> {
     forbid(&me, "call.invite")?;
+    prepare(&me)?;
     let i = crate::invites::patch(&app, &id, &r)?;
     Ok(Json(crate::invites::view(&app, &i, true)))
 }
@@ -654,6 +728,7 @@ async fn revoke(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     forbid(&me, "call.invite")?;
+    prepare(&me)?;
     crate::invites::revoke(&app, &id)?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -665,6 +740,7 @@ async fn uninvite(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     forbid(&me, "call.invite")?;
+    prepare(&me)?;
     let _ = crate::invites::revoke(&app, &id);
     app.hub.invites.lock().unwrap().retain(|i| i.id != id);
     app.save();
@@ -699,6 +775,7 @@ async fn resend(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     forbid(&me, "call.invite")?;
+    prepare(&me)?;
     let a = app.clone();
     blocking(move || crate::invites::mail(&a, &id))
         .await?
