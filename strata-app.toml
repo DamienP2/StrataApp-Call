@@ -9,7 +9,7 @@ stations = ["inputs", "outputs"]   # par poste (Core › Postes)
 prep = ["outputs"]                 # préparer et passer à l'antenne : deux droits
 
 [requires]
-core = ">=0.5.213, <1"
+core = ">=0.5.222, <1"
 
 [run]
 command = "bin/strata-call"
@@ -124,29 +124,83 @@ local = true
 
 [[rights]]
 id = "call.access"
-group = "Call"
 name = "Accès"
 default = true
 
 [[rights]]
-id = "call.channels"
-group = "Call"
-name = "Placer et raccrocher les invités, piloter leur équipement, choisir leur retour"
+id = "call.place"
+group = "Invités"
+name = "Placer un invité sur un canal"
 default = true
+was = ["call.channels"]
 
 [[rights]]
-id = "call.invite"
-group = "Call"
-name = "Inviter"
+id = "call.hang"
+group = "Invités"
+name = "Raccrocher"
 default = true
+was = ["call.channels"]
+
+[[rights]]
+id = "call.device"
+group = "Invités"
+name = "Couper la caméra et le micro"
+default = true
+was = ["call.channels"]
+
+[[rights]]
+id = "call.equipment"
+group = "Invités"
+name = "Régler l'équipement de l'invité"
+default = true
+was = ["call.channels"]
+
+[[rights]]
+id = "call.return"
+group = "Invités"
+name = "Choisir le retour"
+default = true
+was = ["call.channels"]
 
 [[rights]]
 id = "call.talk"
-group = "Call"
+group = "Invités"
 name = "Parler aux invités"
 default = true
 
 [[rights]]
+id = "call.invite"
+group = "Invitations"
+name = "Créer et envoyer une invitation"
+default = true
+
+[[rights]]
+id = "call.invite.edit"
+group = "Invitations"
+name = "Modifier et révoquer une invitation"
+default = true
+was = ["call.invite"]
+
+[[rights]]
+id = "call.contacts"
+group = "Invitations"
+name = "Voir les connexions des invités"
+default = true
+was = ["call.invite"]
+
+[[rights]]
 id = "call.off"
-group = "Call"
-name = "Off et enregistrer"
+group = "Off"
+name = "Enregistrer en off"
+
+[[rights]]
+id = "call.off.listen"
+group = "Off"
+name = "Écouter, télécharger et envoyer un off"
+was = ["call.off"]
+
+[[rights]]
+id = "call.off.delete"
+group = "Off"
+name = "Supprimer un off"
+was = ["call.off"]

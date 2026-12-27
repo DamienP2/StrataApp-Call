@@ -59,7 +59,8 @@ function sameDay(a: number, b: number) {
 
 export function Invites({ s, me, onInvite }: { s: State; me: Me; onInvite: () => void }) {
   const [day, setDay] = useState<Day>('today');
-  const [tab, setTab] = useState<Tab>('all');
+  const may = me.rights;
+  const [tab, setTab] = useState<Tab>(may.invite || may.inviteEdit ? 'all' : 'log');
   const [edit, setEdit] = useState<Invite | null>(null);
   const [qr, setQr] = useState<{ id: string; name: string; link: string } | null>(null);
   const [log, setLog] = useState<Entry[]>([]);
@@ -175,7 +176,7 @@ export function Invites({ s, me, onInvite }: { s: State; me: Me; onInvite: () =>
               </thead>
               <tbody>
                 {rows.map((i) => (
-                  <tr key={i.id} onClick={() => live(i) && link(i).then((l) => setEdit({ ...i, link: l })).catch(fail)}>
+                  <tr key={i.id} onClick={() => live(i) && may.inviteEdit && link(i).then((l) => setEdit({ ...i, link: l })).catch(fail)}>
                     <td>
                       <b className="cl-name">{i.name}</b>
                       {i.role && <span className="cl-muted"> · {i.role}</span>}
@@ -206,7 +207,7 @@ export function Invites({ s, me, onInvite }: { s: State; me: Me; onInvite: () =>
                           <button type="button" className="cl-ib" title="QR code" onClick={() => link(i).then((l) => setQr({ id: i.id, name: i.name, link: l })).catch(fail)}>
                             <QrCode />
                           </button>
-                          {i.email && s.mail && (
+                          {i.email && s.mail && may.invite && (
                             <button
                               type="button"
                               className="cl-ib"
@@ -220,7 +221,7 @@ export function Invites({ s, me, onInvite }: { s: State; me: Me; onInvite: () =>
                               <Send />
                             </button>
                           )}
-                          <button
+                          {may.inviteEdit && <button
                             type="button"
                             className="cl-ib"
                             title="Révoquer"
@@ -230,10 +231,10 @@ export function Invites({ s, me, onInvite }: { s: State; me: Me; onInvite: () =>
                             }}
                           >
                             <Ban />
-                          </button>
+                          </button>}
                         </>
                       )}
-                      {!live(i) && (
+                      {!live(i) && may.inviteEdit && (
                         <button
                           type="button"
                           className="cl-ib"
@@ -262,13 +263,13 @@ export function Invites({ s, me, onInvite }: { s: State; me: Me; onInvite: () =>
             ['ready', 'Prêts', count((i) => i.state === 'ready' || i.state === 'connected')],
             ['log', 'Journal', null],
           ] as [Tab, string, number | null][]
-        ).map(([t, l, n]) => (
+        ).filter(([t]) => (t === 'log' ? may.contacts : may.invite || may.inviteEdit)).map(([t, l, n]) => (
           <button key={t} type="button" className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>
             {l} {n !== null && <small>{n}</small>}
           </button>
         ))}
       </div>
-      {edit && <InviteModal s={s} kind={edit.kind} edit={edit} onClose={() => setEdit(null)} />}
+      {edit && <InviteModal s={s} me={me} kind={edit.kind} edit={edit} onClose={() => setEdit(null)} />}
       {qr && (
         <Modal title={qr.name} onClose={() => setQr(null)}>
           <LinkBox id={qr.id} link={qr.link} />

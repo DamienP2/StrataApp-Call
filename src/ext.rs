@@ -3,10 +3,10 @@
 //! depuis la machine (127.0.0.1), sans session, avec `X-Strata-App: <plugin>` ; le plugin doit
 //! être dans les réglages (`apiApps`, « newsroom » par défaut). Le Core retire les `X-Strata-*`
 //! venus d'un navigateur : une page ne peut pas se faire passer pour un plugin. Une personne de
-//! la régie avec le droit d'inviter y a accès aussi (essais).
+//! la régie avec les droits des invitations y a accès aussi (essais).
 use axum::{
     extract::{ConnectInfo, FromRequestParts, Path, Query, State},
-    http::{request::Parts, StatusCode},
+    http::{request::Parts, Method, StatusCode},
     response::sse::{Event, KeepAlive, Sse},
     routing::{get, post},
     Json, Router,
@@ -64,7 +64,14 @@ impl FromRequestParts<Arc<App>> for Caller {
             }
         }
         let u = User::from_request_parts(parts, app).await?;
-        if crate::can(&u, "call.invite") {
+        // Modifier et révoquer ont leur droit, comme dans la page.
+        let edits = parts.method == Method::PATCH || parts.uri.path().ends_with("/revoke");
+        let right = if edits {
+            "call.invite.edit"
+        } else {
+            "call.invite"
+        };
+        if crate::can(&u, right) {
             Ok(Caller(u.display))
         } else {
             Err((StatusCode::FORBIDDEN, "forbidden".into()))

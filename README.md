@@ -72,8 +72,16 @@ Call › Côté public.
 
 ## Droits
 
-`call.access` (voir), `call.channels` (placer, raccrocher, équipement), `call.invite` (inviter),
-`call.talk` (parler, mode Intégré), `call.off` (Off et enregistrer).
+Un par geste (`strata-app.toml`), en plus de ce que le poste peut commander :
+
+- `call.access` voir ;
+- `call.place` placer (et recevoir le tally d'une personne), `call.hang` raccrocher, `call.device`
+  couper la caméra, le micro ou le son du canal, `call.equipment` l'équipement, le format et le gain,
+  `call.return` le retour et la matrice, `call.talk` parler (mode Intégré) ;
+- `call.invite` créer et envoyer, `call.invite.edit` modifier, révoquer et supprimer,
+  `call.contacts` le journal des connexions ;
+- `call.off` l'entretien et l'enregistrement, `call.off.listen` lire et envoyer un enregistrement,
+  `call.off.delete` le supprimer.
 
 ## Développement
 

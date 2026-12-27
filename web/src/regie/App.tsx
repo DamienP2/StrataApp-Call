@@ -64,7 +64,8 @@ function Main({ me }: { me: Me }) {
     }
   };
   const icon = (p: Page) => (p === 'ch' ? <Columns4 size={19} /> : p === 'off' ? <Video size={19} /> : <Mail size={19} />);
-  const pages = PAGES.filter(([p]) => (p === 'off' ? me.rights.off : p === 'iv' ? me.rights.invite : true));
+  const may = me.rights;
+  const pages = PAGES.filter(([p]) => (p === 'off' ? may.off || may.offListen || may.offDelete : p === 'iv' ? may.invite || may.inviteEdit || may.contacts : true));
   return (
     <div className="cl-app">
       <TopBar
@@ -96,7 +97,7 @@ function Main({ me }: { me: Me }) {
           )}
         </main>
       </div>
-      {inviting && s && <InviteModal s={s} kind={inviting} onClose={() => setInviting(null)} />}
+      {inviting && s && <InviteModal s={s} me={me} kind={inviting} onClose={() => setInviting(null)} />}
     </div>
   );
 }

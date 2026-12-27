@@ -254,10 +254,18 @@ async fn me(
     public::learn_relay(&s, &headers, from.ip());
     let rights = json!({
         "access": s.access(&me),
-        "channels": can(&me, "call.channels"),
-        "invite": can(&me, "call.invite") && me.prepares(None),
+        "place": can(&me, "call.place"),
+        "hang": can(&me, "call.hang"),
+        "device": can(&me, "call.device"),
+        "equipment": can(&me, "call.equipment"),
+        "return": can(&me, "call.return"),
         "talk": can(&me, "call.talk"),
+        "invite": can(&me, "call.invite") && me.prepares(None),
+        "inviteEdit": can(&me, "call.invite.edit") && me.prepares(None),
+        "contacts": can(&me, "call.contacts"),
         "off": can(&me, "call.off"),
+        "offListen": can(&me, "call.off.listen"),
+        "offDelete": can(&me, "call.off.delete"),
     });
     Json(json!({
         "user": &me,

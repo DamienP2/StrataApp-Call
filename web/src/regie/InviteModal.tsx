@@ -5,7 +5,7 @@ import { Copy } from 'lucide-react';
 import { Modal, toast } from '@strata/ui';
 import { api, hm, when } from './api';
 import { Seg } from './Channels';
-import type { Fmt, Invite, Kind, State } from './types';
+import type { Fmt, Invite, Kind, Me, State } from './types';
 
 type SendC = 'now' | 'at' | 'none';
 type OpenC = 'now' | '60' | '30' | 'at';
@@ -62,7 +62,7 @@ export function LinkBox({ id, link }: { id: string; link: string }) {
   );
 }
 
-export function InviteModal({ s, kind: k0, edit, onClose }: { s: State; kind: Kind; edit?: Invite; onClose: () => void }) {
+export function InviteModal({ s, me, kind: k0, edit, onClose }: { s: State; me: Me; kind: Kind; edit?: Invite; onClose: () => void }) {
   const now = Date.now();
   const e = edit;
   const [name, setName] = useState(e?.name ?? '');
@@ -110,7 +110,7 @@ export function InviteModal({ s, kind: k0, edit, onClose }: { s: State; kind: Ki
       opens: openC === 'at' ? opens : openC,
       closes: closeC === 'at' ? closes : closeC,
     };
-    if (!e?.mailed) body.send = sendC === 'at' ? sendAt : sendC === 'now' && email ? 'now' : 'none';
+    if (!e?.mailed && me.rights.invite) body.send = sendC === 'at' ? sendAt : sendC === 'now' && email ? 'now' : 'none';
     try {
       const r = await api<Invite>(e ? 'PATCH' : 'POST', e ? `/api/invites/${e.id}` : '/api/invites', body);
       if (e) onClose();
@@ -224,10 +224,11 @@ export function InviteModal({ s, kind: k0, edit, onClose }: { s: State; kind: Ki
             <Seg
               value={sendC === 'now' ? 'Maintenant' : sendC === 'at' ? 'Heure' : 'Aucun'}
               options={['Maintenant', 'Heure', 'Aucun']}
+              disabled={!me.rights.invite}
               onChange={(v) => setSendC(v === 'Maintenant' ? 'now' : v === 'Heure' ? 'at' : 'none')}
             />
           )}
-          {sendC === 'at' && !e?.mailed ? <input className="cl-inp cl-mono cl-t" type="time" value={sendT} onChange={(x) => setSendT(x.target.value)} /> : <span />}
+          {sendC === 'at' && !e?.mailed ? <input className="cl-inp cl-mono cl-t" type="time" disabled={!me.rights.invite} value={sendT} onChange={(x) => setSendT(x.target.value)} /> : <span />}
           {e?.mailed ? <span /> : res(sendC === 'none' || !email ? null : sendAt)}
 
           <span className="cl-lbl">Ouvre</span>

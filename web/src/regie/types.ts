@@ -157,7 +157,8 @@ export interface State {
 
 export interface Me {
   user: { id: string; name: string; display: string; admin: boolean; lang: string; theme: string };
-  rights: { access: boolean; channels: boolean; invite: boolean; talk: boolean; off: boolean };
+  /** Un droit par geste (`strata-app.toml`). */
+  rights: Record<'access' | 'place' | 'hang' | 'device' | 'equipment' | 'return' | 'talk' | 'invite' | 'inviteEdit' | 'contacts' | 'off' | 'offListen' | 'offDelete', boolean>;
   /** Les entrées et les canaux de ce poste (Core › Postes) ; null : tout. */
   inputs: string[] | null;
   outputs: string[] | null;

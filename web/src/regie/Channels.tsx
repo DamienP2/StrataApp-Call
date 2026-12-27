@@ -161,8 +161,8 @@ const drives = (me: Me, n: number) => !me.outputs || me.outputs.includes(String(
 const sees = (me: Me, n: number) => drives(me, n) || !me.prep || me.prep.includes(String(n));
 /** La main est à un autre poste. */
 const held = (me: Me, c: Channel) => !!c.hand && c.hand.id !== me.hand;
-/** Commander l'antenne d'un canal. */
-const commands = (me: Me, c: Channel) => me.rights.channels && drives(me, c.n) && !held(me, c);
+/** Commander l'antenne d'un canal : son poste le peut ; chaque geste a encore son droit. */
+const commands = (me: Me, c: Channel) => drives(me, c.n) && !held(me, c);
 
 export function Channels({ s, me, onInvite }: { s: State; me: Me; onInvite: () => void }) {
   const [tab, setTab] = useState<Tab>('all');
@@ -170,8 +170,9 @@ export function Channels({ s, me, onInvite }: { s: State; me: Me; onInvite: () =
   const [talk, setTalk] = useState<Set<number>>(new Set());
   const [ear, setEar] = useState<Set<number>>(new Set());
   const builtin = s.mode === 'builtin';
-  const canMove = me.rights.channels;
-  const sources = useSources(canMove);
+  const may = me.rights;
+  const canMove = may.place;
+  const sources = useSources(may.return);
   const mx = s.channels[0];
 
   // L'intercom intégré : ce que la régie dit et écoute part au serveur à chaque changement.
@@ -209,7 +210,7 @@ export function Channels({ s, me, onInvite }: { s: State; me: Me; onInvite: () =
         {!builtin && mx && (
           <div className="cl-mx">
             <span className="cl-l">Matrice</span>
-            <Dropdown className="cl-drop" title="Matrice" value={mx.mxKey} options={choices(sources.sound, 'Aucune', mx.mxKey, mx.mx)} disabled={!canMove || !takes(me, 'mx')} onChange={(v) => link('mx', v)} />
+            <Dropdown className="cl-drop" title="Matrice" value={mx.mxKey} options={choices(sources.sound, 'Aucune', mx.mxKey, mx.mx)} disabled={!may.return || !takes(me, 'mx')} onChange={(v) => link('mx', v)} />
           </div>
         )}
         <span className="cl-sp" />
@@ -249,7 +250,7 @@ export function Channels({ s, me, onInvite }: { s: State; me: Me; onInvite: () =
                     )}
                     <span className="cl-sp" />
                     {g.auto ? <span className="cl-tag">Auto → {g.auto}</span> : null}
-                    {g.away && canMove && (
+                    {g.away && may.hang && (
                       <button type="button" className="cl-ib" title="Raccrocher" onClick={() => void api('POST', `/api/guests/${g.id}/hang`).catch((e: Error) => toast(e.message, 'error'))}>
                         <PhoneOff />
                       </button>
@@ -461,8 +462,9 @@ function ChannelCard({
   const g = c.guest;
   // L'antenne du canal ; ses réglages, tant qu'il est libre, se préparent aussi.
   const can = commands(me, c);
-  const [over, dropProps] = useDrop(c.n, can);
-  const set = g ? can : me.rights.channels;
+  const may = me.rights;
+  const [over, dropProps] = useDrop(c.n, can && may.place);
+  const set = !g || can;
   const patch = (b: Record<string, unknown>) => void api('POST', `/api/channels/${c.n}`, b).catch((e: Error) => toast(e.message, 'error'));
   const fluid = g ? fluidLine(c.fluidity) : '';
   return (
@@ -482,28 +484,32 @@ function ChannelCard({
             {c.hand.name}
           </span>
         )}
-        {held(me, c) && drives(me, c.n) && me.rights.channels && (
+        {held(me, c) && drives(me, c.n) && (may.place || may.hang || may.device || may.equipment || may.return) && (
           <button type="button" className="st-btn cl-take" onClick={() => void api('POST', `/api/channels/${c.n}/hand`).catch((e: Error) => toast(e.message, 'error'))}>
             Prendre la main
           </button>
         )}
-        <Seg<Fmt> value={c.fmt} options={['16:9', '9:16']} disabled={!set} onChange={(f) => patch({ fmt: f })} />
+        <Seg<Fmt> value={c.fmt} options={['16:9', '9:16']} disabled={!set || !may.equipment} onChange={(f) => patch({ fmt: f })} />
         {g && can && (
           <>
-            <button type="button" className="cl-ib" title="Équipement" onClick={onEquipment}>
-              <SlidersHorizontal />
-            </button>
-            <button
-              type="button"
-              className="cl-ib"
-              title="Raccrocher"
-              onClick={async () => {
-                if (c.tally === 'pgm' && !(await confirmDialog({ title: `Raccrocher ${g.name} ?`, message: "Canal à l'antenne", confirm: 'Raccrocher', danger: true }))) return;
-                api('POST', `/api/channels/${c.n}/hang`).catch((e: Error) => toast(e.message, 'error'));
-              }}
-            >
-              <PhoneOff />
-            </button>
+            {(may.equipment || may.device) && (
+              <button type="button" className="cl-ib" title="Équipement" onClick={onEquipment}>
+                <SlidersHorizontal />
+              </button>
+            )}
+            {may.hang && (
+              <button
+                type="button"
+                className="cl-ib"
+                title="Raccrocher"
+                onClick={async () => {
+                  if (c.tally === 'pgm' && !(await confirmDialog({ title: `Raccrocher ${g.name} ?`, message: "Canal à l'antenne", confirm: 'Raccrocher', danger: true }))) return;
+                  api('POST', `/api/channels/${c.n}/hang`).catch((e: Error) => toast(e.message, 'error'));
+                }}
+              >
+                <PhoneOff />
+              </button>
+            )}
           </>
         )}
       </div>
@@ -511,7 +517,7 @@ function ChannelCard({
         <div className="cl-col">
           {g ? (
             <>
-              <div className="cl-vid" {...drag(g.id, can)}>
+              <div className="cl-vid" {...drag(g.id, can && may.place)}>
                 {g.cam && c.live ? (
                   <Picture key={g.id} slot={c.n - 1} poll={`/api/channels/${c.n}/preview`} />
                 ) : (
@@ -528,14 +534,14 @@ function ChannelCard({
                 </div>
               </div>
               <div className="cl-line">
-                <DeviceButton g={g} k="cam" can={can} />
-                <DeviceSelect g={g} k="cam" can={can} />
+                <DeviceButton g={g} k="cam" can={can && may.device} />
+                <DeviceSelect g={g} k="cam" can={can && may.equipment} />
               </div>
               <div className="cl-line">
-                <DeviceButton g={g} k="mic" can={can} />
-                <DeviceSelect g={g} k="mic" can={can} />
+                <DeviceButton g={g} k="mic" can={can && may.device} />
+                <DeviceSelect g={g} k="mic" can={can && may.equipment} />
               </div>
-              <Gain c={c} can={can} patch={patch} />
+              <Gain c={c} can={can && may.equipment} patch={patch} />
             </>
           ) : (
             <div className="cl-vid empty">
@@ -552,11 +558,11 @@ function ChannelCard({
           </div>
           <div className="cl-line">
             <span className="cl-l">Image</span>
-            <Dropdown className="cl-drop" title="Image du retour" value={c.retKey} options={choices(sources.picture, 'Aucun', c.retKey, c.ret)} disabled={!set || !takes(me, String(c.n))} onChange={(v) => link(String(c.n), v)} />
+            <Dropdown className="cl-drop" title="Image du retour" value={c.retKey} options={choices(sources.picture, 'Aucun', c.retKey, c.ret)} disabled={!set || !may.return || !takes(me, String(c.n))} onChange={(v) => link(String(c.n), v)} />
           </div>
           <div className="cl-line">
             <span className="cl-l">Son</span>
-            <Dropdown className="cl-drop" title="Son du retour" value={c.soundKey} options={choices(sources.sound, 'Intégré', c.soundKey, c.retAudio)} disabled={!set || !takes(me, `a${c.n}`)} onChange={(v) => link(`a${c.n}`, v)} />
+            <Dropdown className="cl-drop" title="Son du retour" value={c.soundKey} options={choices(sources.sound, 'Intégré', c.soundKey, c.retAudio)} disabled={!set || !may.return || !takes(me, `a${c.n}`)} onChange={(v) => link(`a${c.n}`, v)} />
           </div>
           {builtin && g && (
             <div className="cl-acts">
@@ -572,7 +578,7 @@ function ChannelCard({
                 <Volume2 />
                 Écouter
               </button>
-              <button type="button" className={`cl-act ${c.mute ? 'mut' : ''}`} disabled={!can} onClick={() => patch({ mute: !c.mute })}>
+              <button type="button" className={`cl-act ${c.mute ? 'mut' : ''}`} disabled={!can || !may.device} onClick={() => patch({ mute: !c.mute })}>
                 <MicOff />
                 Couper
               </button>

@@ -13,7 +13,7 @@ export function Equipment({ g, me, onClose }: { g: Guest; me: Me; onClose: () =>
   useEffect(() => {
     if (Date.now() - touched.current > 1500) setEq(g.eq);
   }, [g.eq]);
-  const can = me.rights.channels;
+  const can = me.rights.equipment;
   const put = (p: Partial<Eq>) => {
     touched.current = Date.now();
     setEq((e) => ({ ...e, ...p }));
@@ -23,7 +23,7 @@ export function Equipment({ g, me, onClose }: { g: Guest; me: Me; onClose: () =>
   const asking = (k: string) => g.asking.includes(k);
   const sw = (k: 'cam' | 'mic') => (
     <span className={asking(k) ? 'cl-pend' : ''}>
-      <Switch checked={k === 'cam' ? g.cam : g.mic} disabled={!can || asking(k)} onChange={(v) => void device(k, v)} title={k === 'cam' ? 'Caméra' : 'Micro'} />
+      <Switch checked={k === 'cam' ? g.cam : g.mic} disabled={!me.rights.device || asking(k)} onChange={(v) => void device(k, v)} title={k === 'cam' ? 'Caméra' : 'Micro'} />
     </span>
   );
   const range = (r: [number, number, number] | null, v: number | null, on: (x: number) => void) =>

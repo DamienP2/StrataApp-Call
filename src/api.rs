@@ -61,16 +61,32 @@ fn forbid(u: &User, right: &str) -> ApiResult<()> {
     }
     let what = match right {
         "call.access" => "Accès",
-        "call.channels" => "Placer et raccrocher les invités",
-        "call.invite" => "Inviter",
+        "call.place" => "Placer un invité sur un canal",
+        "call.hang" => "Raccrocher",
+        "call.device" => "Couper la caméra et le micro",
+        "call.equipment" => "Régler l'équipement de l'invité",
+        "call.return" => "Choisir le retour",
         "call.talk" => "Parler aux invités",
-        "call.off" => "Off et enregistrer",
+        "call.invite" => "Créer et envoyer une invitation",
+        "call.invite.edit" => "Modifier et révoquer une invitation",
+        "call.contacts" => "Voir les connexions des invités",
+        "call.off" => "Enregistrer en off",
+        "call.off.listen" => "Écouter, télécharger et envoyer un off",
+        "call.off.delete" => "Supprimer un off",
         r => r,
     };
     Err((
         StatusCode::FORBIDDEN,
         format!("Droit manquant : {what} (Réglages › Call › Droits)"),
     ))
+}
+
+/// Le lien d'une invitation : pour qui l'envoie, et pour qui la modifie.
+fn see_link(u: &User) -> ApiResult<()> {
+    if can(u, "call.invite.edit") {
+        return Ok(());
+    }
+    forbid(u, "call.invite")
 }
 
 const NO_CHANNEL: &str = "Ce poste n'a pas accès à ce canal";
@@ -131,7 +147,16 @@ async fn take_hand(
     me: User,
     Path(n): Path<u8>,
 ) -> ApiResult<Json<Value>> {
-    forbid(&me, "call.channels")?;
+    let any = [
+        "call.place",
+        "call.hang",
+        "call.device",
+        "call.equipment",
+        "call.return",
+    ];
+    if !any.iter().any(|r| can(&me, r)) {
+        forbid(&me, "call.place")?;
+    }
     channel_no(n)?;
     if !me.drives(&n.to_string()) {
         no(NO_CHANNEL)?;
@@ -374,7 +399,7 @@ async fn place(
     me: User,
     Json(r): Json<PlaceReq>,
 ) -> ApiResult<Json<Value>> {
-    forbid(&me, "call.channels")?;
+    forbid(&me, "call.place")?;
     let from = app.hub.board.lock().unwrap().channel_of(&r.guest);
     for n in [Some(r.ch), from].into_iter().flatten().filter(|n| *n > 0) {
         on_air(&app, &me, n)?;
@@ -421,7 +446,13 @@ async fn channel(
     Path(n): Path<u8>,
     Json(r): Json<ChannelReq>,
 ) -> ApiResult<Json<Value>> {
-    forbid(&me, "call.channels")?;
+    // Couper le son, comme couper le micro ; le format et le gain, comme l'équipement.
+    if r.mute.is_some() {
+        forbid(&me, "call.device")?;
+    }
+    if r.fmt.is_some() || r.gain.is_some() {
+        forbid(&me, "call.equipment")?;
+    }
     let i = channel_no(n)?;
     settle(&app, &me, n)?;
     {
@@ -448,7 +479,7 @@ async fn hang_guest(
     me: User,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    forbid(&me, "call.channels")?;
+    forbid(&me, "call.hang")?;
     if !app.hub.board.lock().unwrap().guests.contains_key(&id) {
         return Err((
             StatusCode::NOT_FOUND,
@@ -463,7 +494,7 @@ async fn hang_guest(
 }
 
 async fn hang(State(app): State<Arc<App>>, me: User, Path(n): Path<u8>) -> ApiResult<Json<Value>> {
-    forbid(&me, "call.channels")?;
+    forbid(&me, "call.hang")?;
     channel_no(n)?;
     on_air(&app, &me, n)?;
     let id = app.hub.board.lock().unwrap().hang(n);
@@ -538,7 +569,7 @@ async fn return_preview(
 
 /// Les sources que la régie peut donner à un retour ou à la matrice.
 async fn sources(State(app): State<Arc<App>>, me: User) -> ApiResult<Json<crate::core::Choices>> {
-    forbid(&me, "call.channels")?;
+    forbid(&me, "call.return")?;
     if let Some(d) = &app.demo {
         return Ok(Json(d.choices()));
     }
@@ -562,7 +593,7 @@ async fn set_source(
     Path(input): Path<String>,
     Json(r): Json<SourceReq>,
 ) -> ApiResult<Json<Value>> {
-    forbid(&me, "call.channels")?;
+    forbid(&me, "call.return")?;
     if !crate::strata::is_input(&input) {
         return Err((StatusCode::NOT_FOUND, "Cette entrée n'existe pas".into()));
     }
@@ -618,7 +649,7 @@ async fn equipment(
     Path(id): Path<String>,
     Json(patch): Json<Value>,
 ) -> ApiResult<Json<Value>> {
-    forbid(&me, "call.channels")?;
+    forbid(&me, "call.equipment")?;
     reach_guest(&app, &me, &id)?;
     let eq = {
         let mut b = app.hub.board.lock().unwrap();
@@ -659,7 +690,7 @@ async fn device(
     Path(id): Path<String>,
     Json(r): Json<DeviceReq>,
 ) -> ApiResult<Json<Value>> {
-    forbid(&me, "call.channels")?;
+    forbid(&me, "call.device")?;
     if r.k != "cam" && r.k != "mic" {
         return Err(bad("k"));
     }
@@ -716,7 +747,11 @@ async fn reinvite(
     Path(id): Path<String>,
     Json(r): Json<crate::invites::Req>,
 ) -> ApiResult<Json<Value>> {
-    forbid(&me, "call.invite")?;
+    forbid(&me, "call.invite.edit")?;
+    // L'envoyer, ou choisir quand elle part, c'est l'envoyer.
+    if r.send.is_some() {
+        forbid(&me, "call.invite")?;
+    }
     prepare(&me)?;
     let i = crate::invites::patch(&app, &id, &r)?;
     Ok(Json(crate::invites::view(&app, &i, true)))
@@ -727,7 +762,7 @@ async fn revoke(
     me: User,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    forbid(&me, "call.invite")?;
+    forbid(&me, "call.invite.edit")?;
     prepare(&me)?;
     crate::invites::revoke(&app, &id)?;
     Ok(Json(json!({ "ok": true })))
@@ -739,7 +774,7 @@ async fn uninvite(
     me: User,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    forbid(&me, "call.invite")?;
+    forbid(&me, "call.invite.edit")?;
     prepare(&me)?;
     let _ = crate::invites::revoke(&app, &id);
     app.hub.invites.lock().unwrap().retain(|i| i.id != id);
@@ -764,7 +799,7 @@ async fn link(
     me: User,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    forbid(&me, "call.invite")?;
+    see_link(&me)?;
     let t = token_of(&app, &id)?;
     Ok(Json(json!({ "link": app.link(&t) })))
 }
@@ -785,7 +820,7 @@ async fn resend(
 
 /// Le journal des connexions des invités.
 async fn connections(State(app): State<Arc<App>>, me: User) -> ApiResult<Json<Value>> {
-    forbid(&me, "call.invite")?;
+    forbid(&me, "call.contacts")?;
     Ok(Json(json!({ "entries": app.guard.entries() })))
 }
 
@@ -801,7 +836,7 @@ pub fn qr_svg(text: &str) -> Option<String> {
 }
 
 async fn qr(State(app): State<Arc<App>>, me: User, Path(id): Path<String>) -> ApiResult<Response> {
-    forbid(&me, "call.invite")?;
+    see_link(&me)?;
     let t = token_of(&app, &id)?;
     let s = qr_svg(&app.link(&t)).ok_or((StatusCode::INTERNAL_SERVER_ERROR, "qr".into()))?;
     Ok(svg(s))
@@ -842,7 +877,7 @@ async fn unrecord(
     me: User,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    forbid(&me, "call.off")?;
+    forbid(&me, "call.off.delete")?;
     let gone = {
         let mut l = app.hub.recordings.lock().unwrap();
         let pos = l
@@ -863,7 +898,7 @@ async fn rec_file(
     Path(id): Path<String>,
     req: Request,
 ) -> ApiResult<Response> {
-    forbid(&me, "call.off")?;
+    forbid(&me, "call.off.listen")?;
     let file = app
         .hub
         .recordings
@@ -885,7 +920,7 @@ async fn rec_send(
     me: User,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    forbid(&me, "call.off")?;
+    forbid(&me, "call.off.listen")?;
     let s = app.settings();
     let r = app
         .hub
@@ -968,7 +1003,7 @@ async fn tally(
     Json(r): Json<TallyReq>,
 ) -> ApiResult<Json<Value>> {
     if let Some(u) = User::from_headers(&headers) {
-        forbid(&u, "call.channels")?;
+        forbid(&u, "call.place")?;
     }
     let changed = match (r.channel, r.index) {
         (Some(n), _) => {
@@ -1001,5 +1036,38 @@ mod tests {
         );
         let s = qr_svg("https://call.exemple.fr/j/abc").unwrap();
         assert!(s.starts_with("<?xml") || s.contains("<svg"));
+    }
+    /// Chaque droit de la fiche est vérifié ici ou au temps réel, et aucun autre.
+    #[test]
+    fn the_rights_of_the_manifest() {
+        let ids: Vec<&str> = include_str!("../strata-app.toml")
+            .split("[[rights]]")
+            .skip(1)
+            .filter_map(|b| b.split("id = \"").nth(1)?.split('"').next())
+            .collect();
+        let code = [
+            include_str!("api.rs"),
+            include_str!("signal.rs"),
+            include_str!("ext.rs"),
+        ]
+        .map(|f| f.split("mod tests {").next().unwrap());
+        for id in &ids {
+            assert!(
+                code.iter().any(|c| c.contains(&format!("\"{id}\""))),
+                "{id}"
+            );
+            let u = User {
+                rights: Some(vec![]),
+                ..User::default()
+            };
+            let said = forbid(&u, id).unwrap_err().1;
+            assert!(!said.contains(id), "{id} has no name");
+        }
+        for c in code {
+            for used in c.split("\"call.").skip(1) {
+                let used = format!("call.{}", used.split('"').next().unwrap());
+                assert!(ids.contains(&used.as_str()), "{used}");
+            }
+        }
     }
 }

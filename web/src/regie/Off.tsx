@@ -11,7 +11,8 @@ import type { Me, Recording, State } from './types';
 type Tab = 'talk' | 'recs';
 
 export function Off({ s, me, onInvite }: { s: State; me: Me; onInvite: () => void }) {
-  const [tab, setTab] = useState<Tab>('talk');
+  const may = me.rights;
+  const [tab, setTab] = useState<Tab>(may.off ? 'talk' : 'recs');
   const [pick, setPick] = useState<string | null>(null);
   const [mixed, setMixed] = useState<'Mixé' | 'Pistes séparées'>('Mixé');
   const [mic, setMic] = useState(true);
@@ -129,14 +130,14 @@ export function Off({ s, me, onInvite }: { s: State; me: Me; onInvite: () => voi
             {when(r.start)} · {r.mixed ? 'Mixé' : 'Pistes séparées'}
           </span>
           <span className="cl-recb">
-            <button type="button" className="st-btn small" title="Lire" onClick={() => setPlaying(r)}>
+            <button type="button" className="st-btn small" title="Lire" disabled={!may.offListen} onClick={() => setPlaying(r)}>
               <Play size={14} />
             </button>
             <button
               type="button"
               className="st-btn small"
               title="Envoyer"
-              disabled={r.send === 'queued' || r.send === 'running' || r.send === 'done'}
+              disabled={!may.offListen || r.send === 'queued' || r.send === 'running' || r.send === 'done'}
               onClick={() => api('POST', `/api/recordings/${r.id}/send`).catch((e: Error) => toast(e.message, 'error'))}
             >
               <Upload size={14} />
@@ -146,6 +147,7 @@ export function Off({ s, me, onInvite }: { s: State; me: Me; onInvite: () => voi
               type="button"
               className="st-btn small"
               title="Supprimer"
+              disabled={!may.offDelete}
               onClick={async () => {
                 if (await confirmDialog({ title: 'Supprimer l\'enregistrement ?', confirm: 'Supprimer', danger: true }))
                   api('DELETE', `/api/recordings/${r.id}`).catch((e: Error) => toast(e.message, 'error'));
@@ -175,7 +177,7 @@ export function Off({ s, me, onInvite }: { s: State; me: Me; onInvite: () => voi
         )}
         {current?.show && <span className="cl-muted">{current.show}</span>}
         <span className="cl-sp" />
-        {me.rights.invite && (
+        {may.invite && may.off && (
           <button type="button" className="st-btn primary" onClick={onInvite}>
             <Plus size={15} />
             Invitation
@@ -232,9 +234,11 @@ export function Off({ s, me, onInvite }: { s: State; me: Me; onInvite: () => voi
         <div className="cl-scroll">{list}</div>
       )}
       <div className="cl-tabs">
-        <button type="button" className={tab === 'talk' ? 'on' : ''} onClick={() => setTab('talk')}>
-          Entretien <small>{guests.length}</small>
-        </button>
+        {may.off && (
+          <button type="button" className={tab === 'talk' ? 'on' : ''} onClick={() => setTab('talk')}>
+            Entretien <small>{guests.length}</small>
+          </button>
+        )}
         <button type="button" className={tab === 'recs' ? 'on' : ''} onClick={() => setTab('recs')}>
           Enregistrements <small>{s.recordings.length}</small>
         </button>

@@ -19,7 +19,7 @@ régie (navigateur, derrière le Core) ──► écouteur INTERNE (STRATA_APP_B
 ```
 
 **Flux : les liens du Routage du Core.** Call ne garde aucun choix à lui. La page Canaux montre et
-change la source de ses entrées (droit `call.channels`) par le Core : `GET /api/sources` lit
+change la source de ses entrées (droit `call.return`) par le Core : `GET /api/sources` lit
 `/api/apps/call/inputs`, `POST /api/sources/<entrée>` y fait un `PUT` (Core ≥ 0.5.203, `X-Strata-App`
 depuis la machine), et le Core le dit à Call (`PUT /strata/inputs/<entrée>`) : le même lien que dans
 le Routage, les mêmes refus (boucle). Les destinations : seulement dans le Routage. Entrées (`/strata/inputs`) : `<n>` (image du retour), `a<n>` (son du retour) et, en
@@ -172,7 +172,7 @@ Sur l'écouteur **interne** seulement (jamais côté public). Authentification c
 entre plugins : appel **depuis la machine** (127.0.0.1), **sans** session, avec
 `X-Strata-App: <id du plugin>` ; l'id doit être dans le réglage `apiApps` (« newsroom » par
 défaut). Le Core retire les `X-Strata-*` venus d'un navigateur. Une personne de la régie ayant
-`call.invite` y a accès aussi (par le Core). Erreurs : `400` (texte : `name`, `email`, `opens`,
+`call.invite` y a accès aussi (par le Core ; modifier et révoquer : `call.invite.edit`). Erreurs : `400` (texte : `name`, `email`, `opens`,
 `closes`, `send`…), `403`, `404`, `409` (`revoked`), `502` (e-mail).
 
 | Méthode | Chemin | |
