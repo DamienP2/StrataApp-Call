@@ -135,6 +135,21 @@ impl Guard {
         false
     }
 
+    /// Une ligne de plus pour cette invitation, à l'adresse de sa dernière connexion.
+    pub fn again(&self, invite: &str, result: &str) {
+        let last = self
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|e| e.invite == invite)
+            .map(|e| (e.ip.clone(), e.name.clone()));
+        if let Some((ip, name)) = last.and_then(|(ip, n)| Some((ip.parse().ok()?, n))) {
+            self.record(ip, invite, &name, result);
+        }
+    }
+
     /// Une ligne au journal.
     pub fn record(&self, ip: IpAddr, invite: &str, name: &str, result: &str) {
         let e = Entry {

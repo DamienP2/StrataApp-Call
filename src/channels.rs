@@ -219,7 +219,16 @@ impl Media {
                 let old = self.chans.lock().unwrap()[i].ret.take();
                 drop(old);
                 if let (Some(g), Some(p)) = (&want, &peer) {
-                    match Return::start(n, g, p.clone(), src.clone(), mxl.clone(), app.pictures.clone()).await {
+                    match Return::start(
+                        n,
+                        g,
+                        p.clone(),
+                        src.clone(),
+                        mxl.clone(),
+                        app.pictures.clone(),
+                    )
+                    .await
+                    {
                         Ok(r) => {
                             let mut c = self.chans.lock().unwrap();
                             c[i].ret = Some(r);

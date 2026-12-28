@@ -66,11 +66,21 @@ pub struct Policy {
     pub public: Option<IpAddr>,
     pub min: u16,
     pub max: u16,
+    /// L'adresse locale n'est ni dite ni reconnue : seulement `public`.
+    pub hidden: bool,
 }
 
 impl Policy {
     fn own(&self, ip: IpAddr) -> bool {
-        ip == self.local || Some(ip) == self.public
+        (ip == self.local && !self.hidden) || Some(ip) == self.public
+    }
+
+    /// L'adresse relayée, telle que l'invité la voit.
+    pub fn face(&self, relayed: SocketAddr) -> SocketAddr {
+        match self.public {
+            Some(ip) if self.hidden => SocketAddr::new(ip, relayed.port()),
+            _ => relayed,
+        }
     }
 
     /// L'adresse réelle d'un pair nommé par l'invité, s'il a le droit d'y aller.
@@ -542,7 +552,8 @@ impl Turn {
                 return self.error(m, 486, "Allocation Quota Reached", k);
             }
         }
-        let local = self.policy().local;
+        let policy = self.policy();
+        let local = policy.local;
         let (relay, relay_tx) = match std::net::UdpSocket::bind(SocketAddr::new(local, 0))
             .and_then(|s| s.set_nonblocking(true).map(|_| s))
             .and_then(|s| Ok((s.try_clone()?, s)))
@@ -551,7 +562,7 @@ impl Turn {
             Ok((s, t)) => (Arc::new(s), t),
             Err(_) => return self.error(m, 508, "Insufficient Capacity", k),
         };
-        let Ok(relayed) = relay.local_addr() else {
+        let Ok(relayed) = relay.local_addr().map(|a| policy.face(a)) else {
             return self.error(m, 508, "Insufficient Capacity", k);
         };
         let life = lifetime(m).clamp(60, 3600);
@@ -758,7 +769,7 @@ async fn relay_loop(turn: Arc<Turn>, id: (Proto, SocketAddr), a: Arc<Alloc>, tx:
             .unwrap()
             .get(&from.port())
             .copied()
-            .unwrap_or(from);
+            .unwrap_or_else(|| policy.face(from));
         let permitted = a
             .perms
             .lock()
@@ -945,6 +956,7 @@ mod tests {
                 public: Some("203.0.113.7".parse().unwrap()),
                 min: media,
                 max: media,
+                hidden: false,
             },
             Box::new(move |i| i == allowed),
             Box::new(|_, _, _| {}),
@@ -973,6 +985,7 @@ mod tests {
             public: Some("203.0.113.7".parse().unwrap()),
             min: 40000,
             max: 40099,
+            hidden: false,
         };
         assert_eq!(p.target(a), Some("10.0.0.5:40002".parse().unwrap()));
         assert_eq!(p.target("203.0.113.7:22".parse().unwrap()), None);

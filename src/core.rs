@@ -79,7 +79,7 @@ impl Core {
         }
     }
 
-    fn get(&self, path: &str) -> Result<Value, String> {
+    pub fn get(&self, path: &str) -> Result<Value, String> {
         let url = format!("{}{path}", self.base);
         let mut res = self
             .agent

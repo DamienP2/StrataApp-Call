@@ -80,6 +80,7 @@ pub fn policy(s: &Settings) -> Policy {
         public: s.public_ip.parse().ok(),
         min: s.udp_min,
         max: s.udp_max,
+        hidden: false,
     }
 }
 
@@ -611,6 +612,8 @@ pub fn learn_relay(app: &App, headers: &HeaderMap, peer: IpAddr) {
 /// Par où passent les liens des invités.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Via {
+    /// Strata Gate, le relais en DMZ (réglé dans le Core).
+    Gate,
     /// L'adresse réglée (`public_url`).
     Url,
     /// L'écouteur public de Call.
@@ -647,6 +650,9 @@ pub fn choose(s: &Settings, https: Option<(u16, bool)>, relay: Option<&str>) -> 
 }
 
 pub fn guest_base(app: &App) -> (String, Via) {
+    if let Some(w) = app.gate.way() {
+        return (w.url, Via::Gate);
+    }
     let https = *app.public_https.lock().unwrap();
     let relay = app.relay_base.lock().unwrap().clone();
     choose(&app.settings(), https, relay.as_deref())
@@ -678,7 +684,7 @@ pub fn notice(
 ) -> (Option<String>, Option<String>) {
     let p = s.https_port;
     match via {
-        Via::Url => (None, None),
+        Via::Url | Via::Gate => (None, None),
         Via::Public => match https {
             Some((_, false)) => (Some("Accès invités : certificat auto-signé".into()), None),
             Some((q, true)) if q != p => (None, Some(format!("Invités par le port {q}"))),
@@ -705,10 +711,13 @@ pub fn access(app: &App) -> serde_json::Value {
     let s = app.settings();
     let https = *app.public_https.lock().unwrap();
     let (base, via) = guest_base(app);
-    let (warning, info) = notice(&s, https, &base, via);
+    let (warning, info) = match app.gate.way() {
+        Some(w) if !w.connected => (Some("Accès invités : Gate n'est pas relié".into()), None),
+        _ => notice(&s, https, &base, via),
+    };
     serde_json::json!({
         "base": base,
-        "via": match via { Via::Url => "url", Via::Public => "public", Via::Core => "core", Via::Guess => "guess" },
+        "via": match via { Via::Gate => "gate", Via::Url => "url", Via::Public => "public", Via::Core => "core", Via::Guess => "guess" },
         "port": https.map(|h| h.0),
         "warning": warning,
         "info": info,

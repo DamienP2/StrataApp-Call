@@ -221,6 +221,7 @@ fn public_status(app: &App, fr: bool) -> String {
         ),
     });
     let via = match via {
+        crate::public::Via::Gate => w("through Gate", "par Gate"),
         crate::public::Via::Url => w("set address", "adresse réglée"),
         crate::public::Via::Public => w("public side", "côté public"),
         crate::public::Via::Core => w("through the Core", "par le Core"),

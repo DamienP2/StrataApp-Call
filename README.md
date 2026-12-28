@@ -70,6 +70,10 @@ les invités passent aussi par le Core : `/j/` est public dans la fiche (`[relay
 Strata. La régie l'indique (« Accès invités : port 443 indisponible »), l'état est dans Réglages ›
 Call › Côté public.
 
+**Strata Gate** (`src/gate.rs`) : quand Call y est autorisé (Core › Système › Gate), les liens portent
+l'adresse de Gate, la page des invités y passe et leur son et image aussi (relais TURN tenu ici,
+joint par le port UDP 3478 de Gate) : rien à ouvrir vers le Core ni vers Call.
+
 ## Droits
 
 Un par geste (`strata-app.toml`), en plus de ce que le poste peut commander :

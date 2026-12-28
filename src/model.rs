@@ -407,6 +407,8 @@ pub struct Guest {
     /// Le canal où il part seul à la fin de son test (de l'invitation).
     pub auto: Option<u8>,
     pub fmt: Fmt,
+    /// Il passe par Strata Gate.
+    pub gate: bool,
     /// Le lien WebRTC est établi.
     pub linked: bool,
     /// Sa page ne répond plus depuis cet instant (rechargée, réseau perdu) ; sa place l'attend.

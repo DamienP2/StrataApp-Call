@@ -17,6 +17,10 @@ command = "bin/strata-call"
 [relay]
 public = ["/j/"]   # la page de l'invité et sa signalisation, sans compte Strata
 
+[gate]   # par Strata Gate (Core › Gate)
+path = "/strata/gate"
+text = "Les invités, par leur lien"
+
 [mos]
 kind = "guest"
 objects = "/strata/mos/objects"

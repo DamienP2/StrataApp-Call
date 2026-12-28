@@ -145,7 +145,7 @@ export interface State {
   linkHours: number;
   openDefault: string;
   closeDefault: string;
-  access: { base: string; via: 'url' | 'public' | 'core' | 'guess'; port: number | null; warning: string | null; info?: string | null };
+  access: { base: string; via: 'gate' | 'url' | 'public' | 'core' | 'guess'; port: number | null; warning: string | null; info?: string | null };
   public: { what: string; error: string | null }[];
   channels: Channel[];
   waiting: Guest[];

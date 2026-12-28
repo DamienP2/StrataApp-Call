@@ -150,7 +150,15 @@ mod tests {
     fn smooth_pictures() {
         // Des colonnes noires et blanches (par paires) : le gris de leur moyenne.
         let bars: Vec<u8> = (0..36)
-            .flat_map(|_| (0..32).flat_map(|x| if x % 2 == 0 { [128, 16, 128, 16] } else { [128, 235, 128, 235] }))
+            .flat_map(|_| {
+                (0..32).flat_map(|x| {
+                    if x % 2 == 0 {
+                        [128, 16, 128, 16]
+                    } else {
+                        [128, 235, 128, 235]
+                    }
+                })
+            })
             .collect();
         let g = smooth_rgb(&bars, 64, 36, 16, 8);
         assert_eq!(g.len(), 16 * 8 * 3);
@@ -158,7 +166,10 @@ mod tests {
         // La même couleur que la vignette, à un point près ; du blanc jusqu'au bout.
         let c: Vec<u8> = (0..64 * 18).flat_map(|_| [90u8, 120, 200, 120]).collect();
         let (a, b) = (smooth_rgb(&c, 64, 36, 6, 4), thumb_rgb(&c, 64, 36, 6, 4));
-        assert!(a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 1), "{a:?} {b:?}");
+        assert!(
+            a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 1),
+            "{a:?} {b:?}"
+        );
         let w: Vec<u8> = (0..64 * 36).flat_map(|_| [128u8, 235]).collect();
         assert!(smooth_rgb(&w, 64, 36, 7, 5).iter().all(|x| *x >= 254));
         assert_eq!(&live_jpeg(&w, 64, 36).unwrap()[..2], &[0xFF, 0xD8]);

@@ -12,6 +12,7 @@ mod core;
 mod demo;
 mod engine;
 mod ext;
+mod gate;
 mod guard;
 mod hands;
 mod hub;
@@ -83,6 +84,8 @@ pub struct App {
     pub demo: Option<Arc<demo::Demo>>,
     pub guard: guard::Guard,
     pub turn: Arc<turn::Turn>,
+    /// Les invités venus par Strata Gate.
+    pub gate: gate::Gate,
     pub turn_secret: Vec<u8>,
     /// L'état du côté public : (écouteur, erreur).
     pub public: Mutex<Vec<(String, Option<String>)>>,
@@ -337,8 +340,24 @@ async fn main() {
                 }
             }),
         );
+        // Le relais des invités venus par Gate : leur adresse n'est connue que de la page.
+        let (m1, m2) = (me.clone(), me.clone());
+        let gate = gate::Gate::new(turn::Turn::new(
+            turn_secret.clone(),
+            "strata-call",
+            gate::policy(&settings),
+            Box::new(move |id| m1.upgrade().is_some_and(|a| invites::relay_allowed(&a, id))),
+            Box::new(move |_, id, what| {
+                if what != "relay" {
+                    if let Some(a) = m2.upgrade() {
+                        a.guard.again(id, what);
+                    }
+                }
+            }),
+        ));
         App {
             data_dir: data_dir.clone(),
+            gate,
             core: core::Core::new(&core_url),
             hub: hub::Hub::load(&data_dir),
             media: channels::Media::new(),
@@ -416,6 +435,9 @@ async fn main() {
         tokio::spawn(invites::scheduler(app.clone()));
         tokio::spawn(public::supervise(app.clone()));
         if demo.is_none() {
+            tokio::spawn(gate::run(app.clone()));
+        }
+        if demo.is_none() {
             let a = app.clone();
             std::thread::Builder::new()
                 .name("call-mos".into())
@@ -438,6 +460,7 @@ async fn main() {
         .route("/strata/access", get(access))
         .route("/api/me", get(me))
         .merge(strata::routes())
+        .merge(gate::routes())
         .merge(mos::routes())
         .merge(api::routes())
         .merge(pictures::routes())

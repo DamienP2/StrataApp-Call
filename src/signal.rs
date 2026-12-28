@@ -76,15 +76,20 @@ pub fn device_of(ua: &str) -> (String, bool) {
 
 /// Le réseau d'un lien : un invité écoute sur l'interface publique (et s'annonce à l'adresse
 /// publique), le journaliste de l'Off sur toutes.
-pub fn net(app: &App, guest: bool) -> rtc::Net {
+pub fn net(app: &App, guest: bool, gate: bool) -> rtc::Net {
     let s = app.settings();
     if guest {
         let ip = crate::public::local_ip(&s);
+        let tcp = s.ice_tcp && !gate;
         rtc::Net {
             bind: Some(ip),
-            public_ip: s.public_ip.clone(),
-            port: rtc::free_port(ip, s.udp_min, s.udp_max, s.ice_tcp),
-            tcp: s.ice_tcp,
+            public_ip: if gate {
+                crate::gate::ALIAS.to_string()
+            } else {
+                s.public_ip.clone()
+            },
+            port: rtc::free_port(ip, s.udp_min, s.udp_max, tcp),
+            tcp,
         }
     } else {
         let any = std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
@@ -110,8 +115,9 @@ pub async fn guest_ws(
         .unwrap_or_default()
         .to_string();
     let ip = crate::public::client_ip(&headers, from.ip());
+    let gate = crate::gate::from_gate(&headers, from.ip());
     ws.max_message_size(1 << 20)
-        .on_upgrade(move |s| guest_session(app, q, ua, ip, s))
+        .on_upgrade(move |s| guest_session(app, q, ua, ip, gate, s))
 }
 
 async fn send(sink: &mut futures_util::stream::SplitSink<WebSocket, Message>, v: Value) -> bool {
@@ -181,6 +187,7 @@ async fn guest_session(
     Tq { t: token, tab }: Tq,
     ua: String,
     ip: std::net::IpAddr,
+    gate: bool,
     socket: WebSocket,
 ) {
     let (mut sink, mut stream) = socket.split();
@@ -296,6 +303,7 @@ async fn guest_session(
         let g = b.guests.get_mut(&inv.id);
         if let Some(g) = g {
             g.linked = connected;
+            g.gate = gate;
         }
         (
             kept,
@@ -306,9 +314,18 @@ async fn guest_session(
     };
     // Le relais : des identifiants pour 12 h, liés à cette invitation.
     let (tu, tp) = crate::turn::credentials(&app.turn_secret, &inv.id, now_ms() / 1000 + 12 * 3600);
+    let ice = match app.gate.way().filter(|_| gate) {
+        Some(w) => crate::gate::ice_servers(&w, &tu, &tp),
+        None => s.ice_servers(
+            &crate::public::host(&s),
+            &tu,
+            &tp,
+            app.public_https.lock().unwrap().map(|h| h.0),
+        ),
+    };
     let welcome = json!({
         "t": "welcome", "name": inv.name, "show": inv.show, "air": inv.air, "kind": inv.kind,
-        "fmt": inv.fmt, "ice": s.ice_servers(&crate::public::host(&s), &tu, &tp, app.public_https.lock().unwrap().map(|h| h.0)), "quality": s.max_quality, "phone": phone,
+        "fmt": inv.fmt, "ice": ice, "quality": s.max_quality, "phone": phone,
         "demo": app.demo.is_some(), "kept": guest.filter(|_| kept),
     });
     let ok = send(&mut sink, welcome).await;
@@ -326,7 +343,7 @@ async fn guest_session(
             m = stream.next() => match m {
                 Some(Ok(Message::Text(t))) => {
                     let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
-                    match on_guest(&app, &inv.id, inv.kind, &v).await {
+                    match on_guest(&app, &inv.id, inv.kind, gate, &v).await {
                         Ok(Some(reply)) => if !send(&mut sink, reply).await { end = Some("closed") },
                         Ok(None) => {}
                         Err(e) => { let _ = send(&mut sink, json!({"t": "error", "error": e})).await; }
@@ -447,6 +464,7 @@ async fn on_guest(
     app: &Arc<App>,
     id: &str,
     kind: Kind,
+    gate: bool,
     v: &Value,
 ) -> Result<Option<Value>, String> {
     let peer = || app.media.peer(id);
@@ -463,19 +481,30 @@ async fn on_guest(
             } else {
                 Profile::Direct
             };
-            let p = Arc::new(rtc::peer(profile, &net(app, true), app.hub.events_of(id).0).await?);
+            let p =
+                Arc::new(rtc::peer(profile, &net(app, true, gate), app.hub.events_of(id).0).await?);
             let sdp = p.offer().await?;
             app.media.peers.lock().unwrap().insert(id.to_string(), p);
             return Ok(Some(json!({ "t": "offer", "sdp": sdp })));
         }
         "answer" => {
             if let Some(p) = peer() {
-                p.answer(&s("sdp")).await?;
+                let sdp = s("sdp");
+                let sdp = if gate {
+                    crate::gate::inside(&sdp, &app.settings())
+                } else {
+                    sdp
+                };
+                p.answer(&sdp).await?;
             }
         }
         "ice" => {
             if let Some(p) = peer() {
-                p.candidate(&v["c"]).await?;
+                let mut c = v["c"].clone();
+                if let (true, Some(t)) = (gate, c["candidate"].as_str()) {
+                    c["candidate"] = crate::gate::inside(t, &app.settings()).into();
+                }
+                p.candidate(&c).await?;
             }
         }
         "check" => {
@@ -689,7 +718,7 @@ async fn on_regie(
             if let Some(o) = old {
                 o.close().await;
             }
-            match rtc::peer(Profile::Off, &net(app, false), jetx.clone()).await {
+            match rtc::peer(Profile::Off, &net(app, false, false), jetx.clone()).await {
                 Ok(p) => {
                     let p = Arc::new(p);
                     match p.offer().await {
