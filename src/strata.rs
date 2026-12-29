@@ -28,7 +28,8 @@ pub fn routes() -> Router<Arc<App>> {
 
 /// Les entrées, routées par le Core (Routage) : le retour de chaque canal, son image (`<n>`) et
 /// son son, « Call n N-1 » (`a<n>` ; aucune source : le son de l'image) ; en mode Matrice, la matrice (`mx` :
-/// chaque canal y entend sa voie).
+/// chaque canal y entend sa voie). Un retour ne repart que vers l'invité (`monitor`) : le plugin qui reçoit son canal
+/// peut le lui renvoyer sans que ce soit une boucle.
 async fn inputs(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -53,10 +54,10 @@ async fn inputs(
         let busy = b.on(n).is_some();
         l.push(
             json!({ "id": n.to_string(), "name": format!("Call {n}"), "source": c.ret_video,
-            "kinds": ["video"], "busy": busy, "group": n.to_string() }),
+            "kinds": ["video"], "busy": busy, "group": n.to_string(), "monitor": true }),
         );
         l.push(json!({ "id": format!("a{n}"), "name": format!("Call {n} N-1"),
-            "source": crate::engine::sound_source(&sources, &c.ret_audio), "kinds": ["audio"], "busy": busy, "group": n.to_string() }));
+            "source": crate::engine::sound_source(&sources, &c.ret_audio), "kinds": ["audio"], "busy": busy, "group": n.to_string(), "monitor": true }));
     }
     if !s.builtin() {
         let busy = (1..=CHANNELS as u8).any(|n| b.on(n).is_some());
